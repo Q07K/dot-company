@@ -10,5 +10,6 @@ pub mod herdr;
 pub mod hooks;
 pub mod meeting;
 pub mod store;
+pub mod themes;
 pub mod tools;
 pub mod wire;
