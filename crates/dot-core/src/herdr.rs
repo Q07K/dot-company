@@ -400,7 +400,8 @@ impl Herdr {
 
     pub async fn attach(&self, name: &str, cols: u16, rows: u16) -> Result<Attached, HerdrError> {
         let (tx, output) = unbounded_channel();
-        let params = json!({"terminal": name, "cols": cols, "rows": rows, "history": 200});
+        let display = json!({"fg": "#e9dfc8", "bg": "#16211f", "cursor": "#e0a63a"});
+        let params = json!({"terminal": name, "cols": cols, "rows": rows, "history": 200, "display": display});
         let r = self
             .call("terminal.attach", params, CALL_LIMIT, Some(tx))
             .await?;
@@ -462,6 +463,11 @@ impl ScreenInput {
     /// 터미널이 스스로 하는 대답(커서 위치 같은 것).
     pub fn automatic(&self, b: Vec<u8>) {
         self.inner.frame(self.channel, Kind::AutomaticInput, b);
+    }
+
+    /// 화면이 키를 받고 있는지.
+    pub fn focus(&self, on: bool) {
+        self.inner.frame(self.channel, Kind::Focus, vec![on.into()]);
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {

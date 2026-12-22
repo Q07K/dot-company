@@ -10,9 +10,11 @@ use serde_json::json;
 use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
+type Started = (Arc<FakeCore>, UnboundedSender<CoreEvent>);
+
 #[derive(Default)]
 struct FakeSessions {
-    cores: Mutex<HashMap<String, (Arc<FakeCore>, UnboundedSender<CoreEvent>)>>,
+    cores: Mutex<HashMap<String, Started>>,
     stopped: Mutex<Vec<String>>,
 }
 
