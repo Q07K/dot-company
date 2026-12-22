@@ -308,7 +308,7 @@ fn undo_and_new_name_are_sent() {
     h.get_by_label("되돌리기").click();
     h.run_steps(3);
     let undo = BuildingOrder::Theme(ThemeOrder::Undo("1234abcd".into()));
-    assert_eq!(theme_orders(&h), [undo.clone()]);
+    assert_eq!(theme_orders(&h), std::slice::from_ref(&undo));
     h.get_by_label("고치기").click();
     h.run_steps(3);
     let role = eframe::egui::accesskit::Role::TextInput;
