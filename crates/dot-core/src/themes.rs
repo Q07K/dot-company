@@ -1084,7 +1084,7 @@ pub struct Bitmap {
     pub rgba: Vec<u8>,
 }
 
-/// PNG를 푸는 일은 앱이 넘겨 줌. 여기서는 그림 라이브러리를 쓰지 않음.
+/// 그림 파일을 푸는 일은 앱이 넘겨 줌. 여기서는 그림 라이브러리를 쓰지 않음.
 pub type Decode = fn(&[u8]) -> Option<Bitmap>;
 
 pub struct Closet {

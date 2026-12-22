@@ -16,7 +16,9 @@ use eframe::egui::{
     Response, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions,
     Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
+use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use std::{
+    io::Cursor,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -693,7 +695,7 @@ fn references(ui: &mut Ui, f: &mut Form) {
             ui.set_min_height(TALL);
             if f.references.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.label(small("여기로 그림을 끌어다 놓으세요 (PNG)").color(MUTED))
+                    ui.label(small("여기로 그림을 끌어다 놓으세요 (PNG, JPG)").color(MUTED))
                 });
                 return;
             }
@@ -796,7 +798,7 @@ fn pick_pictures(ctx: Context) -> Receiver<Found> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let files = rfd::FileDialog::new()
-            .add_filter("그림", &["png"])
+            .add_filter("그림", &["png", "jpg", "jpeg"])
             .pick_files();
         read_all(&files.unwrap_or_default(), &tx, &ctx);
     });
@@ -811,19 +813,24 @@ fn read_all(files: &[PathBuf], tx: &Sender<Found>, ctx: &Context) {
     ctx.request_repaint();
 }
 
-/// eframe이 앱 아이콘을 읽는 것을 그대로 씀.
+/// PNG나 JPG를 풂. 이름이 아니라 내용을 보고 알아냄.
 pub fn decode(bytes: &[u8]) -> Option<Bitmap> {
-    let i = eframe::icon_data::from_png_bytes(bytes).ok()?;
+    let file = ImageReader::new(Cursor::new(bytes));
+    let mut file = file.with_guessed_format().ok()?.into_decoder().ok()?;
+    // 휴대폰 사진은 누운 채 저장되고 방향이 따로 적혀 있음
+    let way = file.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut i = DynamicImage::from_decoder(file).ok()?;
+    i.apply_orientation(way);
     Some(Bitmap {
-        size: (i.width, i.height),
-        rgba: i.rgba,
+        size: (i.width(), i.height()),
+        rgba: i.into_rgba8().into_raw(),
     })
 }
 
 pub(crate) fn read(path: &Path) -> Found {
     const MOST: usize = 160;
     let bytes = std::fs::read(path).map_err(|_| "그림을 읽을 수 없어요")?;
-    let image = decode(&bytes).ok_or("PNG 그림만 읽을 수 있어요")?;
+    let image = decode(&bytes).ok_or("PNG나 JPG 그림만 읽을 수 있어요")?;
     let (w, h) = (image.size.0 as usize, image.size.1 as usize);
     if w == 0 || h == 0 {
         return Err("빈 그림이에요".into());

@@ -286,6 +286,41 @@ fn reference_picture_gives_its_colors_and_ignores_see_through_dots() {
     assert!(themes_view::read(&path).is_err());
 }
 
+/// 휴대폰 사진은 옆으로 누운 채 저장되고, 세우는 방향이 따로 적혀 있음.
+#[test]
+fn photo_is_read_and_stood_upright() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.jpg");
+    let sky = [90, 170, 230];
+    let mut p = image::RgbImage::from_pixel(400, 200, image::Rgb(sky));
+    for (x, _, c) in p.enumerate_pixels_mut() {
+        if x >= 240 {
+            *c = image::Rgb([70, 160, 80]);
+        }
+    }
+    let mut plain = std::io::Cursor::new(vec![]);
+    p.write_to(&mut plain, image::ImageFormat::Jpeg).unwrap();
+    let plain = plain.into_inner();
+    // 방향 6: 오른쪽으로 90도 돌려서 봄
+    let exif =
+        b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    for (bytes, size) in [
+        (plain.clone(), [160, 80]),
+        ([&plain[..2], exif, &plain[2..]].concat(), [80, 160]),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        let r = themes_view::read(&path).unwrap();
+        assert_eq!(r.small.resolution(), size);
+        let found = dot_core::themes::pick(&r.px, 6);
+        let near = |c: [u8; 3]| found[0].iter().zip(c).all(|(a, b)| a.abs_diff(b) < 8);
+        assert!(near(sky), "{found:?}");
+        // 왼쪽에 있던 하늘이 위로 감
+        let top = r.px[size[0] - 1];
+        let blue = top[2] > top[1];
+        assert_eq!(blue, size == [80, 160]);
+    }
+}
+
 /// 테마 폴더에 넣은 진짜 PNG가 화면의 그림이 됨.
 #[test]
 fn png_in_the_theme_folder_becomes_furniture() {
