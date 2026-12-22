@@ -11,7 +11,8 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 
 ## 바탕
 
-- 위: 앱 이름 띠와 방 고르기(사무실, 결재함, 도구실), 그 아래 층 띠. 가운데: 사무실. 오른쪽: 종이 칸 하나(목록, 채팅, 회의실, 채용, 회사 들이기)
+- 위: 앱 이름 띠와 방 고르기(사무실, 인사팀, 결재함, 도구실, 설정), 그 아래 층 띠. 가운데: 사무실. 오른쪽: 종이 칸 하나(목록, 채팅, 회의실, 채용, 회사 들이기)
+- 설정은 사무실을 그대로 두고 오른쪽 종이 칸에 테마 관리를 그림
 - 도구실은 회사와 상관없는 방이라 층 띠와 사무실 없이 종이 칸 둘로 그림
 - 결재함은 어두운 사무실 앞에 직원이 서류를 내밀고 선 모습. 뒤의 사무실은 `Office::behind`
 - 빈 화면에도 사무실을 그림. 글 한 줄만 있는 화면을 만들지 않음
@@ -20,6 +21,8 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 ## 부품
 
 - 색과 부품은 `theme.rs`에만 둠. 화면 코드에서 새 색을 만들지 않음
+- 색의 값은 회사의 테마에서 옴. 색 이름은 쓰임을 뜻함: 띠 위의 글은 `BRIGHT`, 칸의 바탕은 `CARD`. 밝고 어두운 것을 짐작해 바꿔 쓰지 않음
+- 글자를 흐리게 할 때 투명하게 하지 않고 `MUTED`를 씀. 대비를 시험으로 지킴
 
 | 부품 | 쓰는 것 |
 | --- | --- |
@@ -56,4 +59,5 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 - 잠깐 떴다 사라지는 알림은 사무실 위에 띄움. 줄을 끼워 넣어 아래를 밀지 않음
 - 되묻는 말은 원래 있던 줄을 대신함
 - 스크롤되는 칸은 `theme::keep_bar_room`으로 막대 자리를 늘 비워 둠
-- 시험: `shell/still_tests.rs`. 새 화면은 `screens()`에 더함
+- 테마를 바꿔도 자리는 그대로임. 그림의 크기는 테마가 정하지 않음
+- 시험: `shell/still_tests.rs`. 새 화면은 `screens()`에 더함. 더하면 모든 테마로도 돌아감

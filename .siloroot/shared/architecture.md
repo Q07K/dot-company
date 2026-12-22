@@ -25,16 +25,18 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 | `meeting.rs` | 회의 하나. 차례, 동의, 보고서 읽기. 직원과 통신하지 않음 |
 | `employee.rs` | 직원과 직무. 역할 글 만들기 |
 | `store.rs` | 회사, 직무, 채팅, 회의를 파일로 저장. 옛 파일의 빈 칸을 채움 |
+| `themes.rs` | 테마 파일 읽기와 고치기, 대비 맞추기, 참고 그림에서 색 뽑기 |
 | `crates/dot-app` | 화면 |
 | `worker.rs` | 건물을 다른 스레드에서 돌리고 바뀐 모습만 화면에 넘김 |
 | `shell.rs` | 화면 배치: 위 띠, 층, 오른쪽 칸, 대화 상자 |
 | `office_view.rs`, `art.rs` | 사무실과 그 안의 직원, 픽셀 그림 |
-| `theme.rs` | 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
+| `theme.rs` | 지금 층의 테마에서 온 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
 | `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
 | `staff_view.rs` | 인사팀: 명부, 채용 지원서, 직원 정보, 직무. 처음 권하는 이름과 모습도 여기서 정함 |
 | `inbox_view.rs` | 결재함. 나를 기다리는 일을 모으는 `papers`는 목록과 위 띠의 수도 씀 |
 | `room_view.rs` | 회의실: 소집, 회의, 검토 보고서 |
 | `tools_view.rs` | 도구실: 도구, 모델, 앱 안 터미널. 채용할 때 도구 고르기 |
+| `themes_view.rs` | 테마 관리: 고르기, 고치기, 새로 만들기 |
 | `tool_screen.rs`, `keys.rs` | 도구 화면 그리기, 키 입력 보내기 |
 
 ## 흐름
@@ -53,9 +55,12 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 - 층 열고 닫기: 층마다 뒤에서 차례대로 함. 한 층이 느려도 다른 층은 기다리지 않음
 - 도구 화면: herdr-core의 `terminal.attach` → 화면. 보고 있는 직원만 붙음
 
+- 테마: `Building`이 테마 폴더를 0.8초마다 봄 → 바뀌면 다시 읽음 → 화면이 지금 층의 테마를 입음. `Company`는 고른 테마의 아이디만 앎
+
 ## 저장하는 곳
 
 - `%LOCALAPPDATA%\dot-company\data`. 환경 변수 `DOT_COMPANY_DIR`로 바꿀 수 있음
+- 테마는 그 안의 `themes` 폴더. 꼴은 `shared/design/themes.md`
 - 같은 폴더로 앱을 두 번 켤 수 없음
 
 ## 고칠 때
@@ -68,4 +73,5 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 - 기다리는 까닭: `company.rs`의 `waits` 한 곳에서 정함. 목록, 결재함, 층의 수가 모두 따름
 - 저장하는 칸: 옛 파일도 읽히게 `#[serde(default)]`를 붙이고 `store/tests.rs`에 옛 파일 시험을 더함
 - 직원에게 알려 줄 글: `employee.rs`의 `role_text`와 직무 지시 글. `shared/design/employee-management.md`
+- 화면의 색이나 그림을 더할 때: `themes.rs`의 `SLOTS`, `OFFICE`, `PARTS`와 네 테마 파일. 글자색이면 `PAIRS`에 대비를 더함
 - 화면: `shots` 시험이 그림 파일을 만듦. 눈으로 확인

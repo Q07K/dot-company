@@ -1376,14 +1376,14 @@ fn picture(dir: &Path, p: &Spec, decode: Decode) -> Option<Result<Art, String>> 
         if b.size != (w as u32, h as u32) || b.rgba.len() != (w * h * 4) as usize {
             return Err(format!("크기가 {w}x{h}이어야 해요"));
         }
-        let dot = |c: &[u8]| match c[3] {
+        let dot = |c: &[u8; 4]| match c[3] {
             // 반쯤 비치는 칸은 없음
             0..128 => Dot::Clear,
             _ => Dot::Color([c[0], c[1], c[2]]),
         };
         Ok(Art {
             size: p.size,
-            px: b.rgba.chunks_exact(4).map(dot).collect(),
+            px: b.rgba.as_chunks::<4>().0.iter().map(dot).collect(),
         })
     };
     Some(read())

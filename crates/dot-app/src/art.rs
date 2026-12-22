@@ -4,7 +4,7 @@
 
 use dot_core::themes::{Art, COATS, DARK, Dot, HATS, Hair, LOOKS, Look, Part, Rgb, Theme};
 use eframe::egui::{Color32, ColorImage};
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
 /// 사무실 그림의 원래 크기. 더 넓으면 바닥과 가구가 이어짐.
 pub const PLAN: (i32, i32) = (475, 376);
@@ -92,7 +92,7 @@ struct Pose {
 }
 
 /// 남길 칸 수와 줄여도 되는 곳.
-type Zones<'z> = Option<(i32, &'z [Range<i32>])>;
+type Zones<'z> = Option<(i32, &'z [(i32, i32)])>;
 
 struct Canvas<'a> {
     theme: &'a Theme,
@@ -108,12 +108,12 @@ fn color([r, g, b]: Rgb) -> Color32 {
 }
 
 /// `most`칸에서 `want`칸만 남김. `zones`의 앞에서부터 고르게 뺌.
-fn cut(most: i32, want: i32, zones: &[Range<i32>]) -> Vec<i32> {
+fn cut(most: i32, want: i32, zones: &[(i32, i32)]) -> Vec<i32> {
     let (less, n) = ((most - want).max(0), zones.len() as i32);
     let gone = |c: i32| {
         zones.iter().enumerate().any(|(i, z)| {
             let share = less / n + i32::from((i as i32) < less % n);
-            z.contains(&c) && c - z.start < share
+            (z.0..z.1).contains(&c) && c - z.0 < share
         })
     };
     (0..most).filter(|c| !gone(*c)).collect()
@@ -298,27 +298,27 @@ impl<'a> Canvas<'a> {
     }
 
     fn shelf(&mut self, x: i32, y: i32, w: i32) {
-        let wide = Some((w + 2, &[36..40][..]));
+        let wide = Some((w + 2, &[(36, 40)][..]));
         self.fit(Part::Shelf, (x - 1, y - 5), wide, None);
     }
 
     fn sofa(&mut self, x: i32, y: i32, w: i32) {
-        let wide = Some((w + 2, &[8..20, 40..52][..]));
+        let wide = Some((w + 2, &[(8, 20), (40, 52)][..]));
         self.fit(Part::Sofa, (x - 1, y - 5), wide, None);
     }
 
     fn coffee_table(&mut self, x: i32, y: i32, w: i32) {
-        let wide = Some((w + 2, &[10..24][..]));
+        let wide = Some((w + 2, &[(10, 24)][..]));
         self.fit(Part::CoffeeTable, (x - 1, y - 1), wide, None);
     }
 
     /// 가로로 놓인 허리 높이 칸막이.
     fn low_wall(&mut self, x: i32, y: i32, w: i32) {
-        self.fit(Part::LowWall, (x, y), Some((w, &[20..90][..])), None);
+        self.fit(Part::LowWall, (x, y), Some((w, &[(20, 90)][..])), None);
     }
 
     fn side_wall(&mut self, x: i32, y: i32, h: i32) {
-        let tall = Some((h + 6, &[40..140][..]));
+        let tall = Some((h + 6, &[(40, 140)][..]));
         self.fit(Part::SideWall, (x, y), None, tall);
     }
 
@@ -493,7 +493,7 @@ pub fn meeting(theme: &Theme, w: i32, looks: &[usize], talks: Option<usize>) -> 
     let mut c = Canvas::new(theme, w, MEETING, Color32::BLACK);
     let wall = theme.art(Part::Wall);
     let cols: Vec<_> = (0..w).map(|x| x % wall.size.0).collect();
-    let rows = cut(wall.size.1, 22, &[3..37]);
+    let rows = cut(wall.size.1, 22, &[(3, 37)]);
     c.put(wall, (0, 0), &cols, &rows, &theme.me);
     c.r(0, 22, w, MEETING - 22, theme.office("meeting_dark"));
     c.part(Part::Board, 6, 1);
@@ -514,7 +514,7 @@ pub fn meeting(theme: &Theme, w: i32, looks: &[usize], talks: Option<usize>) -> 
     };
     let me = left + 22 * looks.len() as i32;
     c.person(me, 8, &theme.me, true, sit);
-    let wide = Some((me - left + 34, &[50..116][..]));
+    let wide = Some((me - left + 34, &[(50, 116)][..]));
     c.fit(Part::CouncilTable, (left - 9, 26), wide, None);
     c.image()
 }
@@ -531,7 +531,7 @@ pub fn sample(theme: &Theme) -> ColorImage {
         wall,
         (0, 0),
         &cols,
-        &cut(wall.size.1, 20, &[3..37]),
+        &cut(wall.size.1, 20, &[(3, 37)]),
         &theme.me,
     );
     c.tile(Part::Floor, (0, 20), (w, h - 20));
