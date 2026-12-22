@@ -129,7 +129,8 @@ impl Bench {
         let tokens = Tokens::default();
         let hooks = HookServer::start(port, tokens.clone(), tx).await.unwrap();
         let c = Company::new(core.clone(), store, hooks, tokens).unwrap();
-        let (start, at) = (Instant::now(), Duration::ZERO);
+        // 따로 재면 느린 컴퓨터에서 회사의 시각과 벌어짐
+        let (start, at) = (c.now, Duration::ZERO);
         Self {
             dir,
             core,
