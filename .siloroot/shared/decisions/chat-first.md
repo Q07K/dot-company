@@ -43,5 +43,5 @@ tags: [채팅, 결재, 화면]
 
 ## 반영
 
-- 코드: 아직
+- 코드: 채팅, 결재, 도구 화면, `/` 명령 목록을 만듦(`chat_view.rs`, `command_list.rs`)
 - 문서: `shared/design/employee-chat.md`, `shared/design/company-mapping.md`, `shared/requirements/first-version.md`

@@ -5,6 +5,7 @@
 use crate::{
     chat::{AWAY, Answered, Chat, Entry, Item, Seen},
     claude::{Change, Hook, HookCall},
+    commands::{self, Command},
     employee::{Employee, EmployeeId, Former, Job, Profile, role_text},
     herdr::{Attached, CoreEvent, HerdrError, Line, Run, Sent, Status, Terminal},
     hooks::{Answer, AskId, HookServer, Incoming, Tokens},
@@ -16,7 +17,7 @@ use crate::{
 use std::{
     collections::{HashMap, VecDeque},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -224,6 +225,8 @@ pub struct Desk {
     pub failed: Option<String>,
     /// 나를 기다리기 시작한 때. 막 기다리기 시작했으면 아직 없음.
     pub since: Option<Instant>,
+    /// 채팅에서 쓸 수 있는 명령. 자주 쓰는 것부터.
+    pub commands: Arc<Vec<Command>>,
 }
 
 impl Desk {
@@ -590,6 +593,8 @@ pub struct Company {
     store: Store,
     file: CompanyFile,
     tools: Arc<Tools>,
+    /// 도구마다 채팅에서 쓸 수 있는 명령.
+    commands: HashMap<ToolId, Arc<Vec<Command>>>,
     hooks: HookServer,
     tokens: Tokens,
     seats: HashMap<EmployeeId, Seat>,
@@ -625,6 +630,9 @@ impl Company {
             store,
             file,
             tools: Arc::default(),
+            commands: [ToolId::Claude, ToolId::Codex]
+                .map(|t| (t.clone(), Arc::new(commands::known(&t))))
+                .into(),
             hooks,
             tokens,
             seats: HashMap::new(),
@@ -665,6 +673,26 @@ impl Company {
     /// 도구실이 바뀌면 알려 줌. 다음 출근부터 씀.
     pub fn equip(&mut self, tools: Arc<Tools>) {
         self.tools = tools;
+    }
+
+    /// 이 회사의 폴더에서 쓸 수 있는 명령을 알려 줌.
+    pub fn learn(&mut self, tool: &ToolId, all: Vec<Command>) {
+        self.commands.insert(tool.clone(), Arc::new(all));
+    }
+
+    /// 이 도구의 직원이 폴더를 믿을지 묻는 단계를 지나 일하고 있는지.
+    pub fn is_at_work(&self, tool: &ToolId) -> bool {
+        self.staff().any(|(e, p)| {
+            let past = matches!(
+                p,
+                Presence::Idle | Presence::Working { .. } | Presence::Done
+            );
+            e.tool == *tool && past
+        })
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.file.folder
     }
 
     pub async fn order(&mut self, o: Order) -> Result<(), Refused> {
@@ -1155,8 +1183,9 @@ impl Company {
             return;
         };
         if is_command(&text) {
-            let first = text.split_whitespace().next();
-            if !matches!(first, Some("/compact" | "/clear")) {
+            let all = self.commands.get(&seat.tool);
+            let known = all.and_then(|all| commands::named(all, &text));
+            if known.is_none_or(|c| c.screen) {
                 seat.open(Why::Command);
             }
         }
@@ -1598,6 +1627,7 @@ impl Company {
                     needs_restart: s.needs_restart,
                     failed: s.failed.clone(),
                     since: s.since(self.state),
+                    commands: self.commands.get(&e.tool).cloned().unwrap_or_default(),
                 })
             })
             .collect();

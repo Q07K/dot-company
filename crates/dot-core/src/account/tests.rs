@@ -24,7 +24,10 @@ fn window(name: &str, used: u32, resets: i64) -> Window {
 
 pub(crate) fn hello(account: Value) -> Value {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": "1", "response": {
-        "commands": [{"name": "clear", "builtin": true}, {"name": "usage", "builtin": true}],
+        "commands": [
+            {"name": "clear", "builtin": true}, {"name": "usage", "builtin": true},
+            {"name": "release-note", "description": "릴리스 노트를 씀 (project)"},
+        ],
         "models": [
             {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default",
              "supportedEffortLevels": ["low", "high"]},

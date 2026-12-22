@@ -129,13 +129,13 @@ pub async fn read(p: &dyn Probe, tools: &Tools, tool: &ToolId) -> Option<Answer>
     Some(match tool {
         ToolId::Claude => {
             let mut t = ClaudeTalk::default();
-            p.talk(&program, &CLAUDE, &[], &mut t).await;
+            p.talk(&program, &CLAUDE, &[], None, &mut t).await;
             let by_token = t.by_token;
             let mut a = t.answer();
             if by_token && matches!(a.limits, Limits::Unknown(_)) {
                 // 토큰으로는 한도를 말하지 않으므로, 이 컴퓨터에 로그인한 계정의 것을 물어봄
                 let mut t = ClaudeTalk::default();
-                p.talk(&program, &CLAUDE, &[TOKEN], &mut t).await;
+                p.talk(&program, &CLAUDE, &[TOKEN], None, &mut t).await;
                 a.limits = t.answer().limits;
                 a.by_login = matches!(a.limits, Limits::Known(_));
                 if !a.by_login {
@@ -147,7 +147,8 @@ pub async fn read(p: &dyn Probe, tools: &Tools, tool: &ToolId) -> Option<Answer>
         }
         ToolId::Codex => {
             let mut t = CodexTalk::default();
-            p.talk(&program, &["app-server"], &[], &mut t).await;
+            let args = ["app-server"];
+            p.talk(&program, &args, &[], None, &mut t).await;
             t.answer()
         }
         ToolId::Own(_) => return None,
@@ -162,11 +163,11 @@ pub trait Talk: Send {
     fn is_done(&self) -> bool;
 }
 
-fn text(v: &Value) -> Option<String> {
+pub(crate) fn text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(Into::into)
 }
 
-fn list(v: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 
@@ -262,13 +263,15 @@ impl ClaudeTalk {
     }
 }
 
+/// 이것만 보내면 모델을 부르지 않음.
+pub(crate) fn claude_hello() -> String {
+    let request = json!({"subtype": "initialize"});
+    json!({"type": "control_request", "request_id": "1", "request": request}).to_string()
+}
+
 impl Talk for ClaudeTalk {
     fn open(&mut self) -> Vec<String> {
-        let hello = json!({
-            "type": "control_request", "request_id": "1",
-            "request": {"subtype": "initialize"},
-        });
-        vec![hello.to_string()]
+        vec![claude_hello()]
     }
 
     fn hear(&mut self, line: &str) -> Vec<String> {
@@ -368,6 +371,17 @@ pub(crate) struct CodexTalk {
 }
 
 impl CodexTalk {
+    /// 다른 것을 묻기 전에 하는 인사. 번호 1을 씀.
+    pub fn hello() -> Vec<String> {
+        let me =
+            json!({"name": "dot-company", "title": null, "version": env!("CARGO_PKG_VERSION")});
+        let me = json!({"clientInfo": me, "capabilities": null});
+        vec![
+            json!({"id": 1, "method": "initialize", "params": me}).to_string(),
+            json!({"method": "initialized"}).to_string(),
+        ]
+    }
+
     pub fn answer(self) -> Answer {
         let of = |id: u64| self.heard.get(&id).unwrap_or(&Value::Null);
         let shown = list(&of(MODELS)["data"]).filter(|m| m["hidden"] != true);
@@ -422,18 +436,11 @@ impl CodexTalk {
 
 impl Talk for CodexTalk {
     fn open(&mut self) -> Vec<String> {
-        let me =
-            json!({"name": "dot-company", "title": null, "version": env!("CARGO_PKG_VERSION")});
         let ask = |id: u64, method: &str, params: Value| {
             json!({"id": id, "method": method, "params": params}).to_string()
         };
-        vec![
-            ask(
-                1,
-                "initialize",
-                json!({"clientInfo": me, "capabilities": null}),
-            ),
-            json!({"method": "initialized"}).to_string(),
+        let mut say = Self::hello();
+        say.extend([
             ask(ACCOUNT, "account/read", json!({"refreshToken": false})),
             ask(
                 LIMITS,
@@ -442,7 +449,8 @@ impl Talk for CodexTalk {
             ),
             ask(MODELS, "model/list", json!({"limit": 100})),
             ask(CONFIG, "config/read", json!({"includeLayers": false})),
-        ]
+        ]);
+        say
     }
 
     fn hear(&mut self, line: &str) -> Vec<String> {

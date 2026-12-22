@@ -246,7 +246,7 @@ impl Probe for FakeProbe {
             None => Err("연결하지 못했어요".into()),
         }
     }
-    async fn talk(&self, _: &Path, _: &[&str], _: &[&str], _: &mut dyn Talk) {}
+    async fn talk(&self, _: &Path, _: &[&str], _: &[&str], _: Option<&Path>, _: &mut dyn Talk) {}
 }
 
 /// 답할 때마다 한 줄 더 말하고, 셋을 들으면 끝냄.
@@ -272,7 +272,7 @@ async fn talk_goes_line_by_line_and_ends() {
     let echo = "[Console]::InputEncoding=[Text.UTF8Encoding]::new(); [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); while($null -ne ($l=[Console]::In.ReadLine())){ [Console]::Out.WriteLine(\"<$l>\") }";
     let mut t = Echo(vec![]);
     ThisPc
-        .talk(&shell, &["-NoProfile", "-Command", echo], &[], &mut t)
+        .talk(&shell, &["-NoProfile", "-Command", echo], &[], None, &mut t)
         .await;
     assert_eq!(t.0, ["<하나>", "<다음 1>", "<다음 2>"]);
 }
@@ -281,10 +281,12 @@ async fn talk_goes_line_by_line_and_ends() {
 async fn talk_with_a_program_that_leaves_at_once_ends() {
     let shell = ThisPc.find("cmd").unwrap();
     let mut t = Echo(vec![]);
-    ThisPc.talk(&shell, &["/c", "exit"], &[], &mut t).await;
+    ThisPc
+        .talk(&shell, &["/c", "exit"], &[], None, &mut t)
+        .await;
     assert!(t.0.is_empty());
     ThisPc
-        .talk(Path::new("없는 프로그램"), &[], &[], &mut t)
+        .talk(Path::new("없는 프로그램"), &[], &[], None, &mut t)
         .await;
     assert!(t.0.is_empty());
 }
@@ -296,8 +298,8 @@ async fn talk_can_leave_out_a_variable() {
     let args = ["-NoProfile", "-Command", show];
     let (mut with, mut without) = (Echo(vec![]), Echo(vec![]));
     tokio::join!(
-        ThisPc.talk(&shell, &args, &[], &mut with),
-        ThisPc.talk(&shell, &args, &["SystemDrive"], &mut without),
+        ThisPc.talk(&shell, &args, &[], None, &mut with),
+        ThisPc.talk(&shell, &args, &["SystemDrive"], None, &mut without),
     );
     assert_eq!((&*with.0[0], &*without.0[0]), ("True", "False"));
 }

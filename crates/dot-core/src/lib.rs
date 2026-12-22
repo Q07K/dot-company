@@ -5,6 +5,7 @@ pub mod building;
 pub mod chat;
 pub mod claude;
 pub mod codex;
+pub mod commands;
 pub mod company;
 pub mod employee;
 pub mod herdr;

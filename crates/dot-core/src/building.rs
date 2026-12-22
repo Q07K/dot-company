@@ -2,6 +2,7 @@
 
 use crate::{
     account::{self, Account, Answer},
+    commands::{self, Command},
     company::{Company, Core, Order, Presence, Refused, View},
     employee::{Employee, EmployeeId, Work},
     herdr::{
@@ -102,6 +103,8 @@ pub enum BuildingOrder {
     /// 열지 못했던 층이면 다시 열어 봄.
     GoTo(FloorId),
     On(FloorId, Order),
+    /// 그 층에서 이 도구로 쓸 수 있는 명령을 다시 물어봄.
+    Commands(FloorId, ToolId),
     /// 도구실에서 하는 것.
     Tool(ToolOrder),
     /// 테마 관리에서 하는 것.
@@ -265,6 +268,8 @@ enum Event {
 enum News {
     Checked(u64, States),
     Read(u64, ToolId, Option<Answer>),
+    /// 층을 연 번호와 그 층의 명령.
+    Listed(FloorId, u64, ToolId, Vec<Command>),
     Asked(String, ModelState),
     /// 연 터미널의 주소.
     Opened(u64, Result<(Arc<dyn Core>, String), String>),
@@ -293,6 +298,8 @@ struct Room {
     company: Company,
     /// 층을 열 때마다 새 번호. 닫기 전에 온 이벤트를 다시 연 층에 넣지 않게 함.
     opened: u64,
+    /// 명령을 마지막으로 물어본 때.
+    asked: HashMap<ToolId, tokio::time::Instant>,
     pipes: [JoinHandle<()>; 2],
 }
 
@@ -489,6 +496,7 @@ impl Building {
         Ok(Room {
             company,
             opened,
+            asked: HashMap::new(),
             pipes: [
                 self.forward(id, opened, events, Event::Core),
                 self.forward(id, opened, hooks, Event::Hook),
@@ -540,10 +548,31 @@ impl Building {
                     r.company.order(o).await?;
                 }
             }
+            BuildingOrder::Commands(id, tool) => self.list_commands(id, tool),
             BuildingOrder::Tool(o) => self.tool_order(o)?,
             BuildingOrder::Theme(o) => self.theme_order(o).await?,
         }
         Ok(())
+    }
+
+    /// 폴더의 설정을 읽게 되므로 그 폴더에서 일하는 직원이 있을 때만 물어봄.
+    fn list_commands(&mut self, id: FloorId, tool: ToolId) {
+        const AGAIN: Duration = Duration::from_secs(60);
+        let Some(room) = self.rooms.get_mut(&id) else {
+            return;
+        };
+        let lately = room.asked.get(&tool).is_some_and(|t| t.elapsed() < AGAIN);
+        if lately || !room.company.is_at_work(&tool) {
+            return;
+        }
+        room.asked.insert(tool.clone(), tokio::time::Instant::now());
+        let (opened, folder) = (room.opened, room.company.folder().to_path_buf());
+        let (probe, tools, tx) = (self.probe.clone(), self.tools.clone(), self.news.0.clone());
+        tokio::spawn(async move {
+            if let Some(all) = commands::read(&*probe, &tools, &tool, &folder).await {
+                let _ = tx.send(News::Listed(id, opened, tool, all));
+            }
+        });
     }
 
     fn move_in(&mut self, name: String, folder: PathBuf) -> Result<(), Refused> {
@@ -927,6 +956,12 @@ impl Building {
                 if let Some(a) = answer {
                     let new = Account::new(a, account::now(), old.as_ref());
                     accounts.insert(tool, new);
+                }
+            }
+            News::Listed(floor, opened, tool, all) => {
+                let room = self.rooms.get_mut(&floor);
+                if let Some(r) = room.filter(|r| r.opened == opened) {
+                    r.company.learn(&tool, all);
                 }
             }
             News::Asked(id, state) => {

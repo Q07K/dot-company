@@ -2,11 +2,15 @@ use super::*;
 use dot_core::{
     chat::{Chat, Entry},
     claude::{Ask, Change, Hook},
+    commands::{self, Command},
     company::{Unsent, Why},
     employee::{Employee, EmployeeId},
     wire::{Frame, Kind, read_frame},
 };
-use eframe::egui::{Event, ImeEvent, Key, Modifiers, accesskit::Role};
+use eframe::egui::{
+    Event, ImeEvent, Key, Modifiers,
+    accesskit::{Role, Toggled},
+};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::Arc;
 
@@ -24,6 +28,7 @@ pub(crate) fn desk(entries: &[Entry]) -> Desk {
         needs_restart: false,
         failed: None,
         since: None,
+        commands: Arc::new(commands::known(&ToolId::Claude)),
     }
 }
 
@@ -487,4 +492,254 @@ fn answered_change_is_folded() {
     h.get_by_label("내용 보기").click();
     h.run_steps(5);
     assert_eq!(h.query_all_by_label_contains("+ 줄").count(), 5);
+}
+
+// ---------------------------------------------------------------- 명령
+
+fn listed(h: &H, name: &str) -> bool {
+    h.query_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(name))
+        .is_some()
+}
+
+fn row<'a>(h: &'a H, name: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by(move |n| n.role() == Role::Button && n.label().as_deref() == Some(name))
+}
+
+fn key(h: &mut H, k: Key) {
+    h.key_press(k);
+    h.run_steps(2);
+}
+
+fn draft(h: &H) -> &str {
+    &h.state().talk.draft
+}
+
+#[test]
+fn slash_lists_commands_and_typing_narrows_them() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "/");
+    h.run_steps(2);
+    assert!(listed(&h, "/model") && listed(&h, "/compact"));
+    h.event(Event::Text("comp".into()));
+    h.run_steps(2);
+    assert!(listed(&h, "/compact") && !listed(&h, "/model"));
+    // 뒤에 붙일 말을 적기 시작하면 닫힘
+    h.event(Event::Text("act 짧게".into()));
+    h.run_steps(2);
+    assert!(!listed(&h, "/compact"));
+    h.get_by_label_contains("긴 대화를 줄여서 이어 가기");
+    // 보통 말에는 뜨지 않음
+    h.state_mut().talk.draft = "경로는 /compact".into();
+    h.run_steps(2);
+    assert!(!listed(&h, "/compact"));
+}
+
+#[test]
+fn enter_fills_in_the_picked_command_and_then_sends_it() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "/comp");
+    key(&mut h, Key::Enter);
+    assert_eq!(draft(&h), "/compact ");
+    let said = |h: &H| {
+        let done = h.state().done.iter();
+        let say = |a: &&ChatAction| matches!(a, ChatAction::Say(_));
+        done.filter(say).cloned().collect::<Vec<_>>()
+    };
+    assert!(said(&h).is_empty());
+    // 커서가 끝에 있어 이어서 적을 수 있음
+    h.event(Event::Text("짧게".into()));
+    h.run_steps(1);
+    key(&mut h, Key::Enter);
+    assert_eq!(said(&h), [ChatAction::Say("/compact 짧게".into())]);
+    // 다 친 명령은 엔터 한 번에 보냄. 다른 이름도 같음
+    for whole in ["/clear", "/new"] {
+        type_in(&mut h, whole);
+        h.run_steps(1);
+        key(&mut h, Key::Enter);
+        assert_eq!(said(&h).last(), Some(&ChatAction::Say(whole.into())));
+    }
+}
+
+#[test]
+fn arrows_tab_and_escape_work_without_leaving_the_input() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "/");
+    h.run_steps(2);
+    let all = h.state().desk.commands.clone();
+    key(&mut h, Key::ArrowUp);
+    for _ in 0..20 {
+        key(&mut h, Key::ArrowDown);
+    }
+    // 고른 것이 늘 보임
+    assert!(listed(&h, &all[20].name));
+    assert!(!listed(&h, &all[0].name));
+    key(&mut h, Key::Tab);
+    assert_eq!(draft(&h), format!("{} ", all[20].name));
+    h.state_mut().talk.draft = "/".into();
+    h.run_steps(3);
+    assert!(listed(&h, "/model"));
+    key(&mut h, Key::Escape);
+    assert!(!listed(&h, "/model"));
+    // 글을 더 치면 다시 열림
+    h.event(Event::Text("mo".into()));
+    h.run_steps(2);
+    assert_eq!(draft(&h), "/mo");
+    assert!(listed(&h, "/model"));
+}
+
+#[test]
+fn clicking_a_command_fills_it_in_and_clicking_away_closes() {
+    let mut h = show(desk(&[]));
+    h.get_by_label("/ 명령").click();
+    h.run_steps(3);
+    assert_eq!(draft(&h), "/");
+    row(&h, "/compact").click();
+    h.run_steps(3);
+    assert_eq!(draft(&h), "/compact ");
+    h.event(Event::Text("짧게".into()));
+    h.run_steps(1);
+    assert_eq!(draft(&h), "/compact 짧게");
+    h.state_mut().talk.draft = "/".into();
+    h.run_steps(2);
+    assert!(listed(&h, "/compact"));
+    h.get_by_label_contains("자리예요").click();
+    h.run_steps(3);
+    assert!(!listed(&h, "/compact"));
+}
+
+/// 글자와 엔터가 한꺼번에 오면 글자까지 넣은 뒤에 고름.
+#[test]
+fn enter_that_comes_with_the_last_letter_waits_for_it() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "/mo");
+    h.run_steps(1);
+    h.event(preedit("ㅁ"));
+    h.run_steps(1);
+    key(&mut h, Key::Enter);
+    assert_eq!(draft(&h).trim_end_matches('ㅁ'), "/mo");
+    h.event(Event::Ime(ImeEvent::Commit("de".into())));
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(draft(&h), "/model ");
+}
+
+#[test]
+fn commands_are_asked_once_and_only_at_work() {
+    let count = |h: &H| {
+        let done = h.state().done.iter();
+        done.filter(|a| **a == ChatAction::Commands).count()
+    };
+    let mut d = desk(&[]);
+    d.presence = Presence::Starting;
+    let mut h = show(d);
+    type_in(&mut h, "/");
+    h.run_steps(5);
+    assert_eq!(count(&h), 0);
+    h.state_mut().desk.presence = Presence::Idle;
+    h.run_steps(5);
+    h.event(Event::Text("mo".into()));
+    h.run_steps(5);
+    assert_eq!(count(&h), 1);
+    // 목록을 새로 열면 다시 물어봄
+    h.state_mut().talk.draft.clear();
+    h.run_steps(3);
+    h.state_mut().talk.draft = "/".into();
+    h.run_steps(3);
+    assert_eq!(count(&h), 2);
+}
+
+#[test]
+fn own_tools_have_no_command_list() {
+    let mut d = desk(&[]);
+    d.commands = Arc::default();
+    let mut h = show(d);
+    type_in(&mut h, "/");
+    h.run_steps(3);
+    assert!(h.query_by_label("/ 명령").is_none());
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().done, [ChatAction::Say("/".into())]);
+}
+
+/// 답이 오는 동안 고른 것이 바뀌지 않고, 칸도 움직이지 않음.
+#[test]
+fn list_keeps_its_place_and_pick_when_more_arrive() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "/co");
+    h.run_steps(2);
+    key(&mut h, Key::ArrowDown);
+    let picked = |h: &H| {
+        h.state()
+            .desk
+            .commands
+            .iter()
+            .map(|c| c.name.clone())
+            .find(|n| {
+                h.query_by(|q| {
+                    q.role() == Role::Button
+                        && q.label().as_deref() == Some(n)
+                        && q.toggled() == Some(Toggled::True)
+                })
+                .is_some()
+            })
+    };
+    let before = picked(&h).unwrap();
+    let title = |h: &H| h.get_by_label("Claude Code에서 쓸 수 있는 명령").rect();
+    let place = title(&h);
+    let mut all = vec![Command {
+        name: "/coal".into(),
+        mine: true,
+        ..Command::default()
+    }];
+    all.extend(h.state().desk.commands.iter().cloned());
+    h.state_mut().desk.commands = Arc::new(all);
+    h.run_steps(3);
+    assert_eq!(picked(&h).unwrap(), before);
+    assert_eq!(title(&h), place);
+    h.event(Event::Text("zzz".into()));
+    h.run_steps(3);
+    assert_eq!(title(&h), place);
+    h.get_by_label("맞는 명령이 없어요");
+}
+
+/// 창이 작거나 도구 화면이 열려 자리가 좁아도 고른 줄이 다 보임.
+#[test]
+fn picked_command_is_in_sight_in_a_small_window() {
+    let mut cramped = desk(&[]);
+    cramped.screen = ScreenWish::Open { why: Why::Command };
+    for d in [desk(&[]), cramped] {
+        let mut h = show(d);
+        h.set_size([540.0, 480.0].into());
+        type_in(&mut h, "/");
+        h.run_steps(3);
+        let all = h.state().desk.commands.clone();
+        for at in 1..12 {
+            key(&mut h, Key::ArrowDown);
+            let row = row(&h, &all[at].name).rect();
+            let head = h.get_by_label("Claude Code에서 쓸 수 있는 명령").rect();
+            let input = h.get_by_role(Role::MultilineTextInput).rect();
+            assert!(row.top() >= head.bottom(), "{at}: {row:?} {head:?}");
+            assert!(row.bottom() <= input.top(), "{at}: {row:?} {input:?}");
+        }
+    }
+}
+
+/// 바퀴로 굴린 자리가 되돌아가지 않음.
+#[test]
+fn list_scrolls_with_the_wheel() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "/");
+    h.run_steps(3);
+    let at = row(&h, "/clear").rect().center();
+    h.event(Event::PointerMoved(at));
+    h.event(Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: eframe::egui::vec2(0.0, -600.0),
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(40);
+    assert!(!listed(&h, "/clear"));
+    let shown = h.state().desk.commands[20].name.clone();
+    assert!(listed(&h, &shown));
 }

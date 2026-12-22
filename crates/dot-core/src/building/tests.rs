@@ -58,6 +58,8 @@ const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 #[derive(Default, Clone)]
 struct FakePc {
     talks: Arc<Mutex<Vec<String>>>,
+    /// 폴더를 정해 말을 나눈 곳.
+    places: Arc<Mutex<Vec<PathBuf>>>,
     /// 도구가 답하지 않음.
     silent: Arc<Mutex<bool>>,
     /// 환경 변수의 토큰으로 일함. 토큰을 빼면 쓰는, 이 컴퓨터의 로그인이 있는지.
@@ -82,9 +84,19 @@ impl Probe for FakePc {
     async fn ask(&self, _: &str, _: Option<Value>) -> Result<(u16, String), String> {
         Ok((200, "{}".into()))
     }
-    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk) {
+    async fn talk(
+        &self,
+        program: &Path,
+        args: &[&str],
+        without: &[&str],
+        at: Option<&Path>,
+        talk: &mut dyn Talk,
+    ) {
         let line = format!("{} {}", program.display(), args.join(" "));
         self.talks.lock().unwrap().push(line);
+        if let Some(at) = at {
+            self.places.lock().unwrap().push(at.into());
+        }
         let slow = *self.slow.lock().unwrap();
         if slow {
             std::future::pending::<()>().await;
@@ -531,6 +543,54 @@ async fn failing_to_ask_again_keeps_the_old_limits() {
     b.tool(ToolOrder::Open { tool, login: true }).await.unwrap();
     b.tool(ToolOrder::Close).await.unwrap();
     assert_eq!(used(&b.tools()), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_are_asked_in_the_folder_of_someone_at_work() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    let two = b.move_in("밤나무").await;
+    let places = |b: &Bench| b.pc.places.lock().unwrap().clone();
+    let list = |f: &FloorId| BuildingOrder::Commands(f.clone(), ToolId::Claude);
+    let knows = |b: &Bench, f: &FloorId| {
+        let all = &b.b.rooms[f].company.view().desks[0].commands;
+        all.iter().any(|c| c.name == "/release-note")
+    };
+    // 폴더를 믿을지 아직 답하지 않았을 수 있음
+    b.on_floor(&one, hire("ssuk")).await.unwrap();
+    b.on_floor(&one, Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.b.order(list(&one)).await.unwrap();
+    b.run().await;
+    assert!(places(&b).is_empty());
+    b.event(&one, CoreEvent::Started(terminal("dot-ssuk", Some("idle"))))
+        .await;
+    b.ssuk(&two, "idle").await;
+    b.b.order(list(&one)).await.unwrap();
+    b.run().await;
+    assert_eq!(places(&b), [b.folder("도토리")]);
+    assert!(knows(&b, &one));
+    // 다른 회사의 명령이 섞이지 않음
+    assert!(!knows(&b, &two));
+    let talks = b.pc.talks.lock().unwrap().clone();
+    let last = talks.last().unwrap();
+    for part in [
+        "disableAllHooks",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ] {
+        assert!(last.contains(part), "{last}");
+    }
+    // 글자를 칠 때마다 묻지 않음
+    b.b.order(list(&one)).await.unwrap();
+    b.run().await;
+    assert_eq!(places(&b).len(), 1);
+    tokio::time::advance(Duration::from_secs(61)).await;
+    // 답이 없으면 아는 것을 그대로 둠
+    *b.pc.silent.lock().unwrap() = true;
+    b.b.order(list(&one)).await.unwrap();
+    b.run().await;
+    assert_eq!(places(&b).len(), 2);
+    assert!(knows(&b, &one));
 }
 
 #[tokio::test]

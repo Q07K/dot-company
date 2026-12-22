@@ -52,6 +52,8 @@ fn screens() -> Vec<(&'static str, H)> {
         ("news", news),
         ("list", list),
         ("chat", show(building(1, asked.clone()))),
+        ("commands", commands("/")),
+        ("commands-few", commands("/no")),
         ("hire", hire),
         ("info", info),
     ];

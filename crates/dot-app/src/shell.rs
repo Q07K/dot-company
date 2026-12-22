@@ -428,6 +428,11 @@ impl Shell {
             ChatAction::ClockIn => Order::ClockIn(id),
             ChatAction::ClockOut => Order::ClockOut(id),
             ChatAction::StartFresh => Order::StartFresh(id),
+            ChatAction::Commands => {
+                let tool = desk.employee.tool.clone();
+                out.push(BuildingOrder::Commands(floor.clone(), tool));
+                return;
+            }
             ChatAction::Paper => {
                 if let Some(w) = desk.waits() {
                     self.show_paper(floor, inbox_view::key(desk, w));

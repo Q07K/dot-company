@@ -17,6 +17,7 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 | `building.rs` | 건물. 층을 열고 닫음. 층마다 herdr 세션, 훅 서버, 폴더가 따로임. 도구실은 건물 전체가 같이 씀 |
 | `tools.rs` | 도구와 모델 목록, 실행 방법, 연결 확인 |
 | `account.rs` | 도구가 알려 주는 모델 목록과 사용 한도. 파일에 저장하지 않음 |
+| `commands.rs` | 채팅에서 쓰는 명령. 기본 명령의 표, 회사 폴더에서 도구에 묻기, 찾기 |
 | `company.rs` | 회사 하나. 직원의 출근, 말, 결재, 상태. 다른 층을 모름 |
 | `herdr.rs`, `wire.rs` | herdr-core와 통신 |
 | `claude.rs` | Claude Code 실행 인자, 훅 설정 파일, 훅 내용 읽기 |
@@ -34,6 +35,7 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 | `office_view.rs`, `art.rs` | 사무실과 그 안의 직원, 픽셀 그림 |
 | `theme.rs` | 지금 층의 테마에서 온 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
 | `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
+| `command_list.rs` | 채팅에서 `/`를 치면 뜨는 명령 목록 |
 | `staff_view.rs` | 인사팀: 명부, 채용 지원서, 직원 정보, 직무. 처음 권하는 이름과 모습도 여기서 정함 |
 | `inbox_view.rs` | 결재함. 나를 기다리는 일을 모으는 `papers`는 목록과 위 띠의 수도 씀 |
 | `report_view.rs` | 업무 보고서: 결재함의 보고 서류, 채팅의 카드 |
@@ -72,7 +74,7 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 ## 고칠 때
 
 - 도구를 더할 때: `tools.rs`의 `launch`와 `check`, `shared/design/tool-connections.md`
-- 도구의 버전이 오를 때: 한도와 모델 목록을 읽는 칸이 그대로인지 도구실에서 확인. `account.rs`, `shared/design/tool-connections.md`
+- 도구의 버전이 오를 때: 한도와 모델 목록을 읽는 칸이 그대로인지 도구실에서 확인. `account.rs`, `shared/design/tool-connections.md`. 새로 생기거나 없어진 명령은 `commands.rs`의 표에서 고침
 - 로컬 모델의 환경 변수: 로그인 토큰이 새지 않는지 가짜 서버로 다시 확인. `shared/design/local-models.md`
 - 훅 종류나 내용: `claude.rs`, `chat.rs`, `shared/design/employee-chat.md`. Claude Code와 Codex가 같은 이름의 훅을 다르게 쓸 수 있음. 명령이 실패했을 때가 그러함
 - 보고 양식: `report.rs`의 `FORM`과 읽는 곳을 함께 고침. 채팅 기록을 다시 읽으므로 옛 양식의 글도 읽혀야 함. `shared/design/report.md`

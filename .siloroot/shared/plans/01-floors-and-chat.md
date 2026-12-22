@@ -365,7 +365,7 @@ impl Company {
 | 출근하고 10초 동안 상태 보고가 없음 | 도구 화면을 엶(`FirstStart`). 폴더를 믿는지 묻는 중일 수 있음 |
 | 상태가 `blocked`인데 1초 안에 열린 결재가 없음 | 도구 화면을 엶(`NoButtons`) |
 | `NeedsToolScreen` 요청 | 도구 화면을 엶(`NoButtons`) |
-| `/`로 시작하는 말을 보냄 | 도구 화면을 엶(`Command`). `/compact`와 `/clear`는 열지 않음 |
+| `/`로 시작하는 말을 보냄 | 도구 화면을 엶(`Command`). `/compact`와 `/clear`는 열지 않음. 뒤에 명령마다 정하게 바뀜(`shared/design/employee-chat.md`) |
 | 도구 화면이 `Command`로 열린 뒤 `Prompt`나 `Said`가 옴 | 글로 답하는 명령이었으므로 닫음 |
 | 상태가 `blocked`에서 다른 것으로 바뀜 | `NoButtons`로 연 도구 화면을 닫음 |
 | 보내기가 `Blocked`, `Lost`, `started: false` | `unsent`에 글과 까닭을 남김. 자동으로 다시 보내지 않음 |
@@ -566,7 +566,7 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<(char, String)>      // ' ', '-',
 ## 이 계획에 없는 것
 
 - 픽셀 사무실, 인사팀, 결재함, 보고서, 도구실, Codex: 다음 계획들. 순서는 `shared/requirements/first-version.md`
-- `/` 명령 목록: 이름과 설명을 가져올 방법을 정해야 함. 이 계획에서는 쳐서 보내는 것까지 됨
+- `/` 명령 목록: 이 계획에서는 쳐서 보내는 것까지 됨. 그 뒤에 만듦(`shared/design/employee-chat.md`)
 - 앱이 꺼진 동안의 대화: 훅을 받지 못해 채팅에 빠짐. 다시 켜면 그 사이가 비었다고 알리기만 함(작업 7)
 - 회사마다 다른 계정: 도구실 계획에서 만듦. 이 계획에서는 모든 층이 이 컴퓨터의 계정을 씀
 - 직원끼리 같은 파일을 고칠 때 나누기: `shared/design/floors.md`의 정할 것

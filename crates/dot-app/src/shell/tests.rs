@@ -545,6 +545,16 @@ fn shots() {
             h.render().unwrap().save(dir.join(file)).unwrap();
         }
     }
+    for typed in ["/", "/no", "/release-note ", "/없는것"] {
+        for size in [[1280.0, 800.0], [800.0, 600.0]] {
+            let mut h = commands(typed);
+            h.set_size(size.into());
+            h.run_steps(8);
+            let word = typed.trim_matches(['/', ' ']);
+            let file = format!("commands-{word}-{}.png", size[0]);
+            h.render().unwrap().save(dir.join(file)).unwrap();
+        }
+    }
     for (name, view) in empty_views() {
         let mut h = show(view);
         h.run_steps(4);
@@ -613,6 +623,42 @@ fn shots() {
         let file = format!("dialog-{hire}.png");
         h.render().unwrap().save(dir.join(file)).unwrap();
     }
+}
+
+/// 직접 만든 명령도 있는 직원에게 말을 치다 만 채팅.
+pub(super) fn commands(typed: &str) -> Harness<'static, S> {
+    use dot_core::commands::Command;
+    let mut d = desk(&[]);
+    let mut all = d.commands.to_vec();
+    let own = |name: &str, about: &str| Command {
+        name: name.into(),
+        about: about.into(),
+        mine: true,
+        ..Command::default()
+    };
+    all.push(own("/release-note", "이번 배포의 릴리스 노트를 써 줌"));
+    all.push(own(
+        "/product-management:synthesize-research",
+        "Synthesize user research from interviews, surveys, and feedback into structured insights",
+    ));
+    d.commands = std::sync::Arc::new(all);
+    let mut h = show(building(1, d));
+    h.get_by_label("/ 명령").click();
+    h.run_steps(3);
+    h.event(Event::Text(typed.trim_start_matches('/').into()));
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn opening_the_list_asks_the_tool_of_that_floor() {
+    let h = commands("/");
+    let asked = h.state().done.iter().filter_map(|o| match o {
+        BuildingOrder::Commands(f, t) => Some((f.clone(), t.clone())),
+        _ => None,
+    });
+    let here = h.state().view.floors[0].floor.id.clone();
+    assert_eq!(asked.collect::<Vec<_>>(), [(here, ToolId::Claude)]);
 }
 
 // ---------------------------------------------------------------- 회의실

@@ -528,10 +528,31 @@ async fn picker_command_opens_and_text_command_closes() {
     b.c.order(Order::CloseScreen(id("ssuk"))).await.unwrap();
     b.say("/compact").await;
     assert_eq!(b.desk().screen, ScreenWish::Closed);
-    b.say("/review").await;
+    b.say("/plan").await;
     assert_eq!(b.desk().screen, COMMAND);
-    b.hook("UserPromptSubmit", json!({"prompt": "/review"}))
-        .await;
+    b.hook("UserPromptSubmit", json!({"prompt": "/plan"})).await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+}
+
+/// 직원이 일을 시작하는 명령은 답이 채팅으로 옴.
+#[tokio::test]
+async fn commands_that_start_work_leave_the_screen_closed() {
+    let mut b = Bench::with_ssuk().await;
+    b.say("/review").await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+    // 모르는 명령은 무엇이 뜰지 몰라 엶
+    b.say("/release-note 1.2").await;
+    assert_eq!(b.desk().screen, COMMAND);
+    b.c.order(Order::CloseScreen(id("ssuk"))).await.unwrap();
+    let mut all = commands::known(&ToolId::Claude);
+    all.push(commands::Command {
+        name: "/release-note".into(),
+        mine: true,
+        ..commands::Command::default()
+    });
+    b.c.learn(&ToolId::Claude, all.clone());
+    assert_eq!(*b.desk().commands, all);
+    b.say("/release-note 1.2").await;
     assert_eq!(b.desk().screen, ScreenWish::Closed);
 }
 
@@ -539,9 +560,8 @@ async fn picker_command_opens_and_text_command_closes() {
 async fn screen_opened_by_person_stays() {
     let mut b = Bench::with_ssuk().await;
     b.c.order(Order::OpenScreen(id("ssuk"))).await.unwrap();
-    b.say("/review").await;
-    b.hook("UserPromptSubmit", json!({"prompt": "/review"}))
-        .await;
+    b.say("/plan").await;
+    b.hook("UserPromptSubmit", json!({"prompt": "/plan"})).await;
     b.status("blocked").await;
     b.at(5000).await;
     b.status("working").await;

@@ -392,8 +392,15 @@ pub trait Probe: Send + Sync {
     /// `body`가 있으면 POST.
     async fn ask(&self, url: &str, body: Option<Value>) -> Result<(u16, String), String>;
     /// 프로그램을 켜 두고 한 줄씩 말을 주고받음. 할 말이 끝나거나 프로그램이 끝나면 돌아옴.
-    /// `without`는 넘기지 않을 환경 변수.
-    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk);
+    /// `without`는 넘기지 않을 환경 변수. `at`은 일하는 폴더로, 없으면 아무 설정도 없는 곳.
+    async fn talk(
+        &self,
+        program: &Path,
+        args: &[&str],
+        without: &[&str],
+        at: Option<&Path>,
+        talk: &mut dyn Talk,
+    );
 }
 
 pub async fn check(p: &dyn Probe, tools: &Tools) -> States {
@@ -653,14 +660,21 @@ impl Probe for ThisPc {
         Some(String::from_utf8_lossy(&said).into())
     }
 
-    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk) {
+    async fn talk(
+        &self,
+        program: &Path,
+        args: &[&str],
+        without: &[&str],
+        at: Option<&Path>,
+        talk: &mut dyn Talk,
+    ) {
         let mut run = command(program, args);
         without.iter().for_each(|n| {
             run.env_remove(n);
         });
-        // 회사 폴더의 설정이 섞이지 않게 함
+        // 정하지 않았으면 회사 폴더의 설정이 섞이지 않게 함
         let child = run
-            .current_dir(std::env::temp_dir())
+            .current_dir(at.map_or_else(std::env::temp_dir, Into::into))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

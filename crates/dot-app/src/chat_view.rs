@@ -2,6 +2,7 @@
 
 use crate::{
     approval_card::{self, approval_card},
+    command_list::CommandList,
     office_view::portrait,
     report_view,
     theme::{self, CARD, GREEN, INK, MINE, MUTED, PAPER, RED, SAND, SHADE, STONE, YELLOW, small},
@@ -37,6 +38,8 @@ pub enum ChatAction {
     StartFresh,
     /// 결재함에서 이 직원의 보고를 봄.
     Paper,
+    /// 쓸 수 있는 명령을 도구에 다시 물어봄.
+    Commands,
 }
 
 /// 직원 한 명에게 쓰던 것.
@@ -56,6 +59,7 @@ pub struct Talk {
     look: usize,
     /// 일하는 중에 퇴근을 눌러 다시 묻는 중.
     leaving: bool,
+    list: CommandList,
 }
 
 impl Talk {
@@ -123,7 +127,33 @@ pub fn chat(
         ui.painter()
             .hline(ui.max_rect().x_range(), y, theme::line());
     }
+    let all = &desk.commands;
+    let mut room = ui.max_rect();
+    room.min.y = head.response.rect.bottom();
+    room.max.y = foot.response.rect.top();
+    let title = format!("{}에서 쓸 수 있는 명령", tool_name(&desk.employee.tool));
+    let Talk {
+        list, draft: text, ..
+    } = talk;
+    list.show(ui, draft, room, &title, all, text);
+    // 폴더를 믿을지 묻는 중에는 묻지 않음. 폴더의 설정을 읽게 됨
+    let past = matches!(
+        desk.presence,
+        Presence::Idle | Presence::Working { .. } | Presence::Done
+    );
+    if past && action == ChatAction::None && !list.asked && list.is_open(all, text) {
+        list.asked = true;
+        action = ChatAction::Commands;
+    }
     action
+}
+
+fn tool_name(tool: &ToolId) -> &'static str {
+    match tool {
+        ToolId::Claude => "Claude Code",
+        ToolId::Codex => "Codex",
+        ToolId::Own(_) => "다른 도구",
+    }
 }
 
 pub fn presence(p: &Presence) -> (&'static str, theme::Tint) {
@@ -159,11 +189,7 @@ fn header(ui: &mut Ui, desk: &Desk, large: bool, talk: &mut Talk, action: &mut C
                 let text = "지금 퇴근하면 하던 일이 중간에 끊겨요";
                 ui.label(small(text).color(RED));
             } else {
-                let tool = match desk.employee.tool {
-                    ToolId::Claude => "Claude Code",
-                    ToolId::Codex => "Codex",
-                    ToolId::Own(_) => "다른 도구",
-                };
+                let tool = tool_name(&desk.employee.tool);
                 let text = format!("{} · {tool}", desk.employee.role);
                 ui.add(Label::new(small(text).color(MUTED)).truncate());
             }
@@ -440,6 +466,9 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
         ui.add(Label::new(small(why).color(RED)).wrap());
     }
     let hint = format!("{}에게 말하기", desk.employee.name);
+    let all = &desk.commands;
+    let list = &mut talk.list;
+    list.keys(ui, id, talk.composing, all, &mut talk.draft);
     let said = compose(
         ui,
         id,
@@ -448,9 +477,19 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
         &hint,
         "보내기",
     );
-    ui.label(small("Enter 보내기 · Shift+Enter 줄바꿈").color(MUTED));
-    if let Some(text) = said {
+    ui.horizontal(|ui| {
+        // 무엇이 되는지 모르는 도구에는 목록이 없음
+        if !all.is_empty() {
+            talk.list.button(ui, id, all, &mut talk.draft);
+        }
+        let tip = talk.list.tip(all, &talk.draft);
+        ui.add(Label::new(small(tip).color(MUTED)).truncate());
+    });
+    if let Some(mut text) = said {
         talk.trouble = None;
+        if text.starts_with(['/', '$']) {
+            text.truncate(text.trim_end().len());
+        }
         *action = ChatAction::Say(text);
     }
 }
