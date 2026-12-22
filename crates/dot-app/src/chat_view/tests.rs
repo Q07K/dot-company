@@ -63,7 +63,7 @@ fn show(desk: Desk) -> H {
         .with_context_setup(crate::theme::set)
         .build_ui_state(
             |ui, s: &mut S| {
-                let a = chat(ui, &s.desk, &mut s.talk, s.screen.as_mut());
+                let a = chat(ui, &s.desk, 0, &mut s.talk, s.screen.as_mut());
                 if a != ChatAction::None {
                     s.done.push(a);
                 }

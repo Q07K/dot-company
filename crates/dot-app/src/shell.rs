@@ -1,18 +1,21 @@
-//! 앱 화면 전체: 층, 회사, 직원, 채팅. 다음 계획에서 왼쪽이 건물과 사무실로 바뀜.
+//! 앱 화면 전체: 위 띠, 층, 사무실, 오른쪽의 목록이나 채팅.
 
 use crate::{
     chat_view::{self, ChatAction, Talk, chat},
-    theme::{self, CARD, GREEN, INK, MUTED, NIGHT, PAPER, RED, SHADE, YELLOW, small},
+    office_view::{self, Click, Office, Sign, Wait, portrait, waits},
+    theme::{
+        self, CARD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL, YELLOW, small,
+    },
     tool_screen::ToolScreen,
 };
 use dot_core::{
     building::{BuildingOrder, BuildingView, FloorId, FloorView},
-    company::{CoreState, Desk, Order, ScreenWish, View},
+    company::{CoreState, Desk, Order, Presence, ScreenWish, View},
     employee::EmployeeId,
 };
 use eframe::egui::{
-    Align, Button, Frame, Id, Label, Layout, Margin, Modal, Panel, ScrollArea, Stroke, TextEdit,
-    Ui, vec2,
+    Align, Align2, Color32, FontId, Frame, Id, Label, Layout, Margin, Modal, Panel, Rect, Response,
+    Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, vec2,
 };
 use std::{
     collections::HashMap,
@@ -30,11 +33,34 @@ struct MoveIn {
     picking: Option<Receiver<Option<PathBuf>>>,
 }
 
-#[derive(Default)]
+/// 채용한 차례로 권하는 이름. 얼굴의 차례와 같음.
+const NAMES: [&str; 12] = [
+    "민트", "팥", "메밀", "콩", "호두", "보리", "두부", "수수", "율무", "참깨", "쑥", "귀리",
+];
+const ROLES: [&str; 3] = ["개발자", "기획자", "조사원"];
+
+/// 오른쪽 칸의 너비.
+const LIST: f32 = 350.0;
+const WELCOME: f32 = 440.0;
+const CHAT: f32 = 540.0;
+
 pub(crate) struct HireForm {
+    floor: FloorId,
     name: String,
-    id: String,
     role: String,
+}
+
+impl HireForm {
+    fn new(floor: &FloorId, desks: &[Desk]) -> Self {
+        let taken = |n: &&&str| desks.iter().any(|d| d.employee.name == **n);
+        let mut free = NAMES.iter().skip(desks.len()).chain(&NAMES);
+        let name = free.find(|n| !taken(n)).copied();
+        Self {
+            floor: floor.clone(),
+            name: name.unwrap_or_default().into(),
+            role: ROLES[0].into(),
+        }
+    }
 }
 
 struct EditCompany {
@@ -46,7 +72,9 @@ struct EditCompany {
 #[derive(Default)]
 pub struct Shell {
     talks: HashMap<Who, Talk>,
-    chosen: HashMap<FloorId, EmployeeId>,
+    /// 층마다 채팅을 열어 둔 직원. 없으면 사무실만 보임.
+    pub(crate) chosen: HashMap<FloorId, EmployeeId>,
+    office: Office,
     move_in: Option<MoveIn>,
     pub(crate) hire: Option<HireForm>,
     edit: Option<EditCompany>,
@@ -67,86 +95,99 @@ impl Shell {
 
     fn desk<'v>(&self, floor: &FloorId, view: &'v View) -> Option<&'v Desk> {
         let chosen = self.chosen.get(floor);
-        let found = view.desks.iter().find(|d| Some(&d.employee.id) == chosen);
-        found.or(view.desks.first())
+        view.desks.iter().find(|d| Some(&d.employee.id) == chosen)
     }
 
     pub fn ui(&mut self, ui: &mut Ui, v: &BuildingView) -> Vec<BuildingOrder> {
         theme::background(ui);
         let mut out = vec![];
-        let side = Frame::new().fill(NIGHT).inner_margin(Margin::same(12));
-        Panel::left("floors")
-            .exact_size(230.0)
-            .resizable(false)
-            .frame(side)
-            .show(ui, |ui| {
-                ScrollArea::vertical().show(ui, |ui| self.side(ui, v, &mut out));
-            });
+        top(ui, v);
+        if !v.floors.is_empty() {
+            self.floors(ui, v, &mut out);
+        }
         if let Some(why) = self.refused.clone() {
-            let bar = Frame::new()
-                .fill(RED)
-                .inner_margin(Margin::symmetric(16, 8));
-            Panel::top("refused").frame(bar).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(small(why).color(CARD));
-                    if theme::button(ui, "알겠어요", CARD).clicked() {
-                        self.refused = None;
-                    }
-                });
+            strip(ui, "refused", RED, |ui| {
+                ui.label(small(why).color(CARD));
+                if theme::button(ui, "알겠어요", CARD).clicked() {
+                    self.refused = None;
+                }
             });
         }
         match &v.here {
-            Some((floor, view)) => self.here(ui, floor, view, &mut out),
-            None => nobody(ui, v, &mut out),
+            Some((floor, view)) => self.here(ui, v, floor, view, &mut out),
+            None => self.nobody(ui, v, &mut out),
         }
         self.dialogs(ui, v, &mut out);
         out
     }
 
-    // ------------------------------------------------ 왼쪽
+    // ------------------------------------------------ 위쪽
 
-    fn side(&mut self, ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
-        ui.set_width(ui.available_width());
-        ui.label(eframe::egui::RichText::new("DOT.COMPANY").color(PAPER));
-        ui.add_space(4.0);
-        // 높은 층이 위에 옴
-        let mut floors: Vec<_> = v.floors.iter().collect();
-        floors.sort_by_key(|f| std::cmp::Reverse(f.floor.number));
-        for f in floors {
-            floor_button(ui, f, v.at.as_ref() == Some(&f.floor.id), out);
-        }
-        if theme::button(ui, "회사 들이기", CARD).clicked() {
-            self.move_in = Some(MoveIn::default());
-        }
-        let Some((floor, view)) = &v.here else { return };
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label(small(&view.name).color(PAPER));
-            if ui.link(small("회사 정보").color(YELLOW)).clicked() {
-                self.edit = Some(EditCompany {
-                    floor: floor.clone(),
-                    name: view.name.clone(),
-                    notes: view.notes.clone(),
+    /// 지금 층의 이름과 엘리베이터.
+    fn floors(&mut self, ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
+        let bar = Frame::new()
+            .fill(TEAL)
+            .inner_margin(Margin::symmetric(14, 9));
+        let shown = Panel::top("floors")
+            .exact_size(62.0)
+            .show_separator_line(false)
+            .frame(bar);
+        shown.show(ui, |ui| {
+            under_line(ui, vec2(14.0, 9.0));
+            let at = v.floors.iter().find(|f| Some(&f.floor.id) == v.at.as_ref());
+            ui.horizontal(|ui| {
+                if let Some(f) = at {
+                    let text = format!("{}층", f.floor.number);
+                    let text = theme::bold(text).size(theme::SMALL * 2.0).color(SAND);
+                    let plate = Frame::new()
+                        .fill(INK)
+                        .inner_margin(Margin::symmetric(12, 6));
+                    plate.show(ui, |ui| ui.label(text));
+                    let name = Label::new(theme::title(&f.name).color(PAPER)).truncate();
+                    let wide = (ui.available_width() * 0.35).max(80.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(wide);
+                        ui.add(name);
+                    });
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some((floor, view)) = &v.here
+                        && theme::button(ui, "회사 정보", CARD).clicked()
+                    {
+                        self.edit = Some(EditCompany {
+                            floor: floor.clone(),
+                            name: view.name.clone(),
+                            notes: view.notes.clone(),
+                        });
+                    }
+                    if theme::button(ui, "회사 들이기", CARD).clicked() {
+                        self.move_in = Some(MoveIn::default());
+                    }
+                    ui.add_space(8.0);
+                    let mut floors: Vec<_> = v.floors.iter().collect();
+                    floors.sort_by_key(|f| f.floor.number);
+                    // 높은 층이 왼쪽에 옴
+                    for f in floors {
+                        lift(ui, f, v.at.as_ref() == Some(&f.floor.id), out);
+                    }
+                    if ui.available_width() > 90.0 {
+                        ui.label(small("엘리베이터").color(MIST));
+                    }
                 });
-            }
+            });
         });
-        let here = self.desk(floor, view).map(|d| d.employee.id.clone());
-        for d in &view.desks {
-            let (word, _) = chat_view::presence(&d.presence);
-            let chosen = here.as_ref() == Some(&d.employee.id);
-            let text = format!("{}  ·  {word}", d.employee.name);
-            if row(ui, &text, chosen).clicked() {
-                self.chosen.insert(floor.clone(), d.employee.id.clone());
-            }
-        }
-        if theme::button(ui, "채용", CARD).clicked() {
-            self.hire = Some(HireForm::default());
-        }
     }
 
-    // ------------------------------------------------ 오른쪽
+    // ------------------------------------------------ 사무실
 
-    fn here(&mut self, ui: &mut Ui, floor: &FloorId, view: &View, out: &mut Vec<BuildingOrder>) {
+    fn here(
+        &mut self,
+        ui: &mut Ui,
+        v: &BuildingView,
+        floor: &FloorId,
+        view: &View,
+        out: &mut Vec<BuildingOrder>,
+    ) {
         let trouble = match view.core {
             CoreState::Ready => None,
             CoreState::Connecting => Some("직원들이 있는 곳과 잇는 중이에요".to_string()),
@@ -157,17 +198,65 @@ impl Shell {
         let unsaved = view.save_error.as_ref();
         let unsaved = unsaved.map(|e| format!("저장하지 못했어요: {e}"));
         for text in [trouble, unsaved].into_iter().flatten() {
-            let bar = Frame::new()
-                .fill(YELLOW)
-                .inner_margin(Margin::symmetric(16, 8));
-            Panel::top(Id::unique(&text)).frame(bar).show(ui, |ui| {
+            strip(ui, &text, SAND, |ui| {
                 ui.add(Label::new(small(&text)).wrap());
             });
         }
-        let Some(desk) = self.desk(floor, view) else {
-            ui.centered_and_justified(|ui| ui.label("아직 직원이 없어요. 왼쪽에서 채용해 주세요"));
-            return;
+        let chosen = self.desk(floor, view);
+        let look = chosen.and_then(|c| view.desks.iter().position(|d| std::ptr::eq(d, c)));
+        if let (Some(desk), Some(look)) = (chosen, look) {
+            side(ui, CHAT, theme::line(), |ui| {
+                self.talk(ui, floor, desk, look, out)
+            });
+        } else if view.desks.is_empty() {
+            let new = || HireForm::new(floor, &[]);
+            let mut form = self
+                .hire
+                .take()
+                .filter(|h| h.floor == *floor)
+                .unwrap_or_else(new);
+            side(ui, WELCOME, Stroke::NONE, |ui| {
+                theme::sheet(ui, |ui| {
+                    ui.label(theme::title("첫 직원을 뽑아요"));
+                    ui.label(small("채용하면 바로 출근해서 인사해요").color(MUTED));
+                    rule(ui);
+                    if self.hire_form(ui, &mut form, view, out) {
+                        form = new();
+                    }
+                });
+            });
+            self.hire = Some(form);
+        } else {
+            side(ui, LIST, Stroke::NONE, |ui| {
+                theme::sheet(ui, |ui| self.list(ui, v, floor, view));
+            });
+        }
+        let first = view.desks.is_empty();
+        let sign = Sign {
+            me: first.then_some("첫 직원을 뽑아 볼까요?"),
+            first_desk: first,
+            dark: false,
         };
+        match self.office.ui(ui, &view.desks, look, sign) {
+            Some(Click::Person(n)) => {
+                let id = view.desks[n].employee.id.clone();
+                self.chosen.insert(floor.clone(), id);
+            }
+            Some(Click::EmptyDesk) => {
+                self.hire = Some(HireForm::new(floor, &view.desks));
+            }
+            None => {}
+        }
+    }
+
+    fn talk(
+        &mut self,
+        ui: &mut Ui,
+        floor: &FloorId,
+        desk: &Desk,
+        look: usize,
+        out: &mut Vec<BuildingOrder>,
+    ) {
         let id = desk.employee.id.clone();
         let who = (floor.clone(), id.clone());
         let screen = self
@@ -178,11 +267,15 @@ impl Shell {
         let talk = self.talks.entry(who).or_default();
         let action = ui
             .push_id((floor.as_str(), id.as_str()), |ui| {
-                chat(ui, desk, talk, screen)
+                chat(ui, desk, look, talk, screen)
             })
             .inner;
         let order = match action {
             ChatAction::None => return,
+            ChatAction::Leave => {
+                self.chosen.remove(floor);
+                return;
+            }
             ChatAction::Say(text) => Order::Say { to: id, text },
             ChatAction::Answer(ask, answer) => Order::Answer {
                 to: id,
@@ -198,33 +291,178 @@ impl Shell {
         out.push(BuildingOrder::On(floor.clone(), order));
     }
 
+    /// 나를 기다리는 일과 직원들.
+    fn list(&mut self, ui: &mut Ui, v: &BuildingView, floor: &FloorId, view: &View) {
+        Panel::bottom("list foot")
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin {
+                top: 10,
+                ..Margin::ZERO
+            }))
+            .show(ui, |ui| {
+                let others = v.floors.iter().filter(|f| f.floor.id != *floor);
+                for f in others.filter(|f| f.waiting > 0) {
+                    let text = format!("{}층에서 {}건 기다려요", f.floor.number, f.waiting);
+                    ui.label(small(text).color(MUTED));
+                }
+                if theme::button(ui, "새 직원 채용", GREEN).clicked() {
+                    self.hire = Some(HireForm::new(floor, &view.desks));
+                }
+            });
+        let mut open = None;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let desks = || view.desks.iter().enumerate();
+            let waiting: Vec<_> = desks()
+                .filter_map(|(n, d)| Some((n, d, waits(d)?)))
+                .collect();
+            heading(ui, "나를 기다리는 일", waiting.len());
+            if waiting.is_empty() {
+                ui.label(small("지금은 없어요").color(MUTED));
+            }
+            for (n, d, w) in waiting {
+                if ask_card(ui, n, d, w) {
+                    open = Some(d);
+                }
+            }
+            type Is = fn(&Presence) -> bool;
+            let groups: [(&str, Is); 3] = [
+                ("일하는 중", |p| {
+                    !matches!(p, Presence::Idle | Presence::Out)
+                }),
+                ("쉬는 중", |p| *p == Presence::Idle),
+                ("퇴근", |p| *p == Presence::Out),
+            ];
+            for (name, is) in groups {
+                let here: Vec<_> = desks()
+                    .filter(|(_, d)| waits(d).is_none() && is(&d.presence))
+                    .collect();
+                if here.is_empty() {
+                    continue;
+                }
+                ui.add_space(8.0);
+                heading(ui, name, here.len());
+                for (n, d) in here {
+                    if row(ui, n, d).clicked() {
+                        open = Some(d);
+                    }
+                }
+            }
+        });
+        if let Some(d) = open {
+            self.chosen.insert(floor.clone(), d.employee.id.clone());
+        }
+    }
+
+    /// 열지 못한 층이거나 아직 회사가 없음.
+    fn nobody(&mut self, ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
+        let at = v.floors.iter().find(|f| Some(&f.floor.id) == v.at.as_ref());
+        let Some(f) = at else {
+            let mut form = self.move_in.take().unwrap_or_default();
+            side(ui, WELCOME, Stroke::NONE, |ui| {
+                theme::sheet(ui, |ui| {
+                    ui.label(theme::title("회사 문을 열어요"));
+                    let text = "일할 폴더 하나가 회사 하나예요. 층마다 다른 회사가 들어와요";
+                    ui.add(Label::new(small(text).color(MUTED)).wrap());
+                    rule(ui);
+                    if move_in_form(ui, &mut form, out) {
+                        form = MoveIn::default();
+                    }
+                });
+            });
+            self.move_in = Some(form);
+            let sign = Sign {
+                me: Some("어떤 회사를 들일까요?"),
+                ..Sign::default()
+            };
+            self.office.ui(ui, &[], None, sign);
+            return;
+        };
+        let area = ui.available_rect_before_wrap();
+        let sign = Sign {
+            dark: true,
+            ..Sign::default()
+        };
+        self.office.ui(ui, &[], None, sign);
+        let why = f.broken.clone().unwrap_or_default();
+        let font = FontId::proportional(theme::SMALL);
+        let text = ui.painter().layout(why.clone(), font, RED, 360.0).size().y;
+        let size = vec2(
+            400.0,
+            if f.opening {
+                66.0
+            } else {
+                118.0 + text.min(120.0)
+            },
+        );
+        let place = Rect::from_center_size(area.center().round(), size);
+        ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
+            theme::sheet(ui, |ui| {
+                if f.opening {
+                    ui.label(theme::title("문을 여는 중이에요"));
+                    return;
+                }
+                ui.label(theme::title("이 층을 열지 못했어요"));
+                ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    ui.add(Label::new(small(why).color(RED)).wrap());
+                });
+                if theme::button(ui, "다시 열기", GREEN).clicked() {
+                    out.push(BuildingOrder::GoTo(f.floor.id.clone()));
+                }
+            });
+        });
+    }
+
+    /// 채용했으면 true.
+    fn hire_form(
+        &mut self,
+        ui: &mut Ui,
+        h: &mut HireForm,
+        view: &View,
+        out: &mut Vec<BuildingOrder>,
+    ) -> bool {
+        ui.horizontal_top(|ui| {
+            portrait(ui, view.desks.len(), 4.0);
+            ui.vertical(|ui| {
+                field(ui, "이름", &mut h.name);
+                field(ui, "맡을 일", &mut h.role);
+                ui.horizontal(|ui| {
+                    for role in ROLES {
+                        let fill = if h.role == role { SAND } else { CARD };
+                        if theme::button(ui, role, fill).clicked() {
+                            h.role = role.into();
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(8.0);
+        let ready = !h.name.trim().is_empty() && !h.role.trim().is_empty();
+        if !go(ui, "채용하고 출근", ready) {
+            return false;
+        }
+        let id = free_id(view);
+        let hire = Order::Hire {
+            id: id.clone(),
+            name: h.name.trim().into(),
+            role: h.role.trim().into(),
+        };
+        for o in [hire, Order::ClockIn(id.clone())] {
+            out.push(BuildingOrder::On(h.floor.clone(), o));
+        }
+        self.chosen.insert(h.floor.clone(), id);
+        true
+    }
+
     // ------------------------------------------------ 창
 
     fn dialogs(&mut self, ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
-        if let Some(mut m) = self.move_in.take() {
+        // 회사나 직원이 하나도 없으면 오른쪽 칸에서 바로 적음
+        if !v.floors.is_empty()
+            && let Some(mut m) = self.move_in.take()
+        {
             let mut keep = true;
             dialog(ui, "move in", "회사 들이기", &mut keep, |ui, keep| {
-                field(ui, "회사 이름", &mut m.name);
-                field(ui, "일할 폴더", &mut m.folder);
-                if theme::button(ui, "폴더 고르기", SHADE).clicked() && m.picking.is_none() {
-                    m.picking = Some(pick_folder(ui.ctx().clone()));
-                }
-                if let Some(rx) = &m.picking
-                    && let Ok(found) = rx.try_recv()
-                {
-                    m.picking = None;
-                    if let Some(p) = found {
-                        m.folder = p.display().to_string();
-                    }
-                }
-                let ready = !m.name.trim().is_empty() && !m.folder.trim().is_empty();
-                if go(ui, "들이기", ready) {
-                    out.push(BuildingOrder::MoveIn {
-                        name: m.name.trim().into(),
-                        folder: m.folder.trim().into(),
-                    });
-                    *keep = false;
-                }
+                *keep &= !move_in_form(ui, &mut m, out);
             });
             self.move_in = keep.then_some(m);
         }
@@ -232,39 +470,12 @@ impl Shell {
             (self.hire, self.edit) = (None, None);
             return;
         };
-        if let Some(mut h) = self.hire.take() {
+        if !view.desks.is_empty()
+            && let Some(mut h) = self.hire.take().filter(|h| h.floor == *floor)
+        {
             let mut keep = true;
-            dialog(ui, "hire", "채용", &mut keep, |ui, keep| {
-                field(ui, "이름", &mut h.name);
-                field(ui, "아이디 (영어 소문자, 숫자, -)", &mut h.id);
-                field(ui, "맡을 일", &mut h.role);
-                let id = EmployeeId::new(h.id.trim());
-                let taken = view
-                    .desks
-                    .iter()
-                    .any(|d| Some(&d.employee.id) == id.as_ref());
-                if taken {
-                    ui.label(small("이미 있는 아이디예요").color(RED));
-                } else if id.is_none() && !h.id.is_empty() {
-                    let text = "아이디는 영어 소문자, 숫자, -로 24자까지예요";
-                    ui.label(small(text).color(RED));
-                }
-                let filled = !h.name.trim().is_empty() && !h.role.trim().is_empty();
-                let ready = filled && !taken && id.is_some();
-                if go(ui, "채용하기", ready)
-                    && let Some(id) = id
-                {
-                    let hire = Order::Hire {
-                        id: id.clone(),
-                        name: h.name.trim().into(),
-                        role: h.role.trim().into(),
-                    };
-                    for o in [hire, Order::ClockIn(id.clone())] {
-                        out.push(BuildingOrder::On(floor.clone(), o));
-                    }
-                    self.chosen.insert(floor.clone(), id);
-                    *keep = false;
-                }
+            dialog(ui, "hire", "새 직원 채용", &mut keep, |ui, keep| {
+                *keep &= !self.hire_form(ui, &mut h, view, out);
             });
             self.hire = keep.then_some(h);
         }
@@ -301,47 +512,193 @@ impl Shell {
     }
 }
 
-/// 열지 못한 층이거나 아직 회사가 없음.
 /// 화면 전체에 한마디만 보임.
 pub fn notice(ui: &mut Ui, text: &str) {
     theme::background(ui);
     ui.centered_and_justified(|ui| ui.label(text));
 }
 
-fn nobody(ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
-    let at = v.floors.iter().find(|f| Some(&f.floor.id) == v.at.as_ref());
-    ui.add_space(ui.available_height() * 0.35);
-    ui.vertical_centered(|ui| {
-        let Some(f) = at else {
-            ui.label("왼쪽에서 회사를 들여 주세요");
-            return;
-        };
-        if f.opening {
-            ui.label("문을 여는 중이에요");
-            return;
-        }
-        ui.label("이 층을 열지 못했어요");
-        if let Some(why) = &f.broken {
-            ui.add(Label::new(small(why).color(RED)).wrap());
-        }
-        if theme::button(ui, "다시 열기", GREEN).clicked() {
-            out.push(BuildingOrder::GoTo(f.floor.id.clone()));
-        }
+/// 앱 이름과 지금 층의 형편.
+fn top(ui: &mut Ui, v: &BuildingView) {
+    let bar = Frame::new()
+        .fill(NIGHT)
+        .inner_margin(Margin::symmetric(16, 8));
+    let shown = Panel::top("top")
+        .exact_size(48.0)
+        .show_separator_line(false)
+        .frame(bar);
+    shown.show(ui, |ui| {
+        under_line(ui, vec2(16.0, 8.0));
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(theme::title("DOT").color(PAPER));
+            ui.label(theme::title(".").color(Color32::from_rgb(0xe0, 0xa6, 0x3a)));
+            ui.label(theme::title("COMPANY").color(PAPER));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let text = match &v.here {
+                    None if v.floors.is_empty() => "아직 회사가 없어요".into(),
+                    None => String::new(),
+                    Some((_, here)) if here.desks.is_empty() => "아직 직원이 없어요".into(),
+                    Some((_, here)) => {
+                        let busy = |d: &&Desk| matches!(d.presence, Presence::Working { .. });
+                        let busy = here.desks.iter().filter(busy).count();
+                        let waiting = here.desks.iter().filter(|d| waits(d).is_some()).count();
+                        format!(
+                            "직원 {}명 · 일하는 중 {busy} · 나를 기다리는 일 {waiting}",
+                            here.desks.len()
+                        )
+                    }
+                };
+                ui.label(small(text).color(MIST));
+            });
+        });
     });
 }
 
-fn floor_button(ui: &mut Ui, f: &FloorView, here: bool, out: &mut Vec<BuildingOrder>) {
-    let mut text = format!("{}층  {}", f.floor.number, f.name);
-    if f.floor.closed {
-        text += "  ·  문 닫음";
-    } else if f.broken.is_some() {
-        text += "  ·  열지 못함";
-    } else if f.opening {
-        text += "  ·  여는 중";
-    } else if f.waiting > 0 {
-        text += &format!("  ·  {}", f.waiting);
+/// 띠 아래의 굵은 줄.
+fn under_line(ui: &Ui, margin: eframe::egui::Vec2) {
+    let r = ui.max_rect().expand2(margin);
+    let line = Rect::from_min_max(r.left_bottom() - vec2(0.0, 4.0), r.max);
+    ui.painter().rect_filled(line, 0.0, INK);
+}
+
+/// 알릴 것이 있는 띠.
+fn strip(ui: &mut Ui, id: &str, fill: Color32, body: impl FnOnce(&mut Ui)) {
+    let bar = Frame::new()
+        .fill(fill)
+        .inner_margin(Margin::symmetric(16, 8));
+    Panel::top(Id::unique(id))
+        .show_separator_line(false)
+        .frame(bar)
+        .show(ui, |ui| ui.horizontal(body));
+}
+
+/// 오른쪽 칸. 창이 좁으면 사무실도 조금은 보이게 줄임.
+fn side(ui: &mut Ui, wide: f32, edge: Stroke, body: impl FnOnce(&mut Ui)) {
+    let wide = wide.min((ui.available_width() * 0.7).floor());
+    Panel::right(Id::unique("side"))
+        .exact_size(wide)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(PAPER).stroke(edge))
+        .show(ui, body);
+}
+
+fn rule(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
+    let r = Rect::from_center_size(r.center().round(), vec2(r.width(), 3.0));
+    ui.painter().rect_filled(r, 0.0, INK);
+}
+
+fn heading(ui: &mut Ui, name: &str, count: usize) {
+    ui.label(theme::bold(format!("{name} {count}")).color(MUTED));
+}
+
+/// 나를 기다리는 직원 한 명. 버튼을 누르면 true.
+fn ask_card(ui: &mut Ui, look: usize, d: &Desk, w: Wait) -> bool {
+    let (kind, text) = office_view::reason(d, w);
+    let (word, fill) = match w {
+        Wait::Approval => ("서류 보기", RED),
+        Wait::Question => ("답하러 가기", RED),
+        Wait::Done => ("답 보기", GREEN),
+        Wait::Trouble => ("살펴보기", CARD),
+    };
+    let card = theme::boxed(CARD).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            portrait(ui, look, 2.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(theme::bold(&d.employee.name));
+                    ui.label(small(kind).color(MUTED));
+                });
+                ui.add(Label::new(text).truncate());
+            });
+        });
+        let right = Layout::right_to_left(Align::Center);
+        let size = vec2(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(size, right, |ui| theme::button(ui, word, fill).clicked())
+            .inner
+    });
+    card.inner
+}
+
+/// 직원 한 줄. 아무 데나 누르면 채팅이 열림.
+fn row(ui: &mut Ui, look: usize, d: &Desk) -> Response {
+    let (word, color) = chat_view::presence(&d.presence);
+    let size = vec2(ui.available_width(), 46.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let label = format!("{} · {word}", d.employee.name);
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, 0.0, CARD);
+        ui.ctx()
+            .set_cursor_icon(eframe::egui::CursorIcon::PointingHand);
     }
-    if row(ui, &text, here).clicked() {
+    let inside = UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 3.0)));
+    ui.scope_builder(inside, |ui| {
+        ui.horizontal(|ui| {
+            portrait(ui, look, 2.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    ui.add(Label::new(theme::bold(&d.employee.name)).selectable(false));
+                    if !matches!(
+                        d.presence,
+                        Presence::Working { .. } | Presence::Idle | Presence::Out
+                    ) {
+                        theme::badge(ui, word, color);
+                    }
+                });
+                let doing = match &d.presence {
+                    Presence::Working { doing: Some(t) } => t,
+                    _ => &d.employee.role,
+                };
+                office_view::one_line(ui, doing, MUTED);
+            });
+        });
+    });
+    r
+}
+
+/// 층 하나의 엘리베이터 단추.
+fn lift(ui: &mut Ui, f: &FloorView, here: bool, out: &mut Vec<BuildingOrder>) {
+    let mut label = format!("{}층 {}", f.floor.number, f.name);
+    if f.floor.closed {
+        label += " · 문 닫음";
+    } else if f.broken.is_some() {
+        label += " · 열지 못함";
+    } else if f.opening {
+        label += " · 여는 중";
+    } else if f.waiting > 0 {
+        label += &format!(" · 기다리는 일 {}", f.waiting);
+    }
+    let (rect, r) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let (fill, color) = match () {
+        () if here => (YELLOW, CARD),
+        () if f.floor.closed => (TEAL, MIST),
+        () => (PAPER, INK),
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, INK);
+    p.rect_filled(rect.shrink(4.0), 0.0, fill);
+    if r.has_focus() || r.hovered() {
+        let line = Stroke::new(2.0, CARD);
+        p.rect_stroke(rect, 0.0, line, eframe::egui::StrokeKind::Outside);
+    }
+    let big = theme::thick_font(theme::SMALL * 2.0);
+    let number = f.floor.number.to_string();
+    p.text(rect.center(), Align2::CENTER_CENTER, number, big, color);
+    if f.waiting > 0 && !here {
+        let spot = Rect::from_min_size(rect.right_top() - vec2(9.0, 7.0), vec2(18.0, 18.0));
+        p.rect_filled(spot, 0.0, INK);
+        p.rect_filled(spot.shrink(2.0), 0.0, RED);
+        let font = FontId::proportional(theme::SMALL);
+        let count = f.waiting.min(9).to_string();
+        p.text(spot.center(), Align2::CENTER_CENTER, count, font, CARD);
+    }
+    if r.on_hover_text(small(&label)).clicked() {
         let id = f.floor.id.clone();
         out.push(if f.floor.closed {
             BuildingOrder::Reopen(id)
@@ -351,15 +708,45 @@ fn floor_button(ui: &mut Ui, f: &FloorView, here: bool, out: &mut Vec<BuildingOr
     }
 }
 
-fn row(ui: &mut Ui, text: &str, chosen: bool) -> eframe::egui::Response {
-    let (fill, color) = if chosen { (PAPER, INK) } else { (NIGHT, PAPER) };
-    let line = Stroke::new(2.0, if chosen { INK } else { MUTED });
-    let b = Button::new(small(text).color(color))
-        .fill(fill)
-        .stroke(line)
-        .truncate()
-        .min_size(vec2(ui.available_width(), 0.0));
-    ui.add(b)
+/// 아직 아무도 쓰지 않는 아이디. 화면에는 보이지 않음.
+fn free_id(view: &View) -> EmployeeId {
+    let ids = (1..).filter_map(|n| EmployeeId::new(&format!("staff-{n}")));
+    let taken = |id: &EmployeeId| view.desks.iter().any(|d| d.employee.id == *id);
+    ids.into_iter()
+        .find(|id| !taken(id))
+        .expect("번호는 끝이 없음")
+}
+
+/// 회사를 들였으면 true.
+fn move_in_form(ui: &mut Ui, m: &mut MoveIn, out: &mut Vec<BuildingOrder>) -> bool {
+    field(ui, "일할 폴더", &mut m.folder);
+    if theme::button(ui, "폴더 고르기", SHADE).clicked() && m.picking.is_none() {
+        m.picking = Some(pick_folder(ui.ctx().clone()));
+    }
+    if let Some(rx) = &m.picking
+        && let Ok(found) = rx.try_recv()
+    {
+        m.picking = None;
+        if let Some(p) = found {
+            m.folder = p.display().to_string();
+            if m.name.trim().is_empty()
+                && let Some(name) = p.file_name()
+            {
+                m.name = name.to_string_lossy().into();
+            }
+        }
+    }
+    field(ui, "회사 이름", &mut m.name);
+    ui.add_space(8.0);
+    let ready = !m.name.trim().is_empty() && !m.folder.trim().is_empty();
+    if !go(ui, "들이기", ready) {
+        return false;
+    }
+    out.push(BuildingOrder::MoveIn {
+        name: m.name.trim().into(),
+        folder: m.folder.trim().into(),
+    });
+    true
 }
 
 fn dialog(
@@ -374,7 +761,7 @@ fn dialog(
         .show(ui.ctx(), |ui| {
             ui.set_width(380.0);
             ui.horizontal(|ui| {
-                ui.label(title);
+                ui.label(theme::title(title));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::button(ui, "그만두기", CARD).clicked() {
                         *keep = false;
@@ -390,10 +777,10 @@ fn dialog(
 }
 
 fn field(ui: &mut Ui, name: &str, value: &mut String) {
-    let label = ui.label(small(name));
+    let label = ui.label(small(name).color(MUTED));
     ui.add(
         TextEdit::singleline(value)
-            .margin(Margin::symmetric(8, 6))
+            .margin(Margin::symmetric(10, 7))
             .desired_width(f32::INFINITY),
     )
     .labelled_by(label.id);

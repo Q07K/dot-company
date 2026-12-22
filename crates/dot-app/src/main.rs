@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod approval_card;
+mod art;
 mod chat_view;
 mod keys;
+mod office_view;
 mod shell;
 mod theme;
 mod tool_screen;

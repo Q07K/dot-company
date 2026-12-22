@@ -2,8 +2,8 @@
 
 use eframe::egui::{
     self, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Margin, Response, RichText, Sense, Stroke, TextStyle, Theme, Ui, style::ScrollStyle,
-    vec2,
+    Frame, Margin, Rect, Response, RichText, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
+    style::ScrollStyle, vec2,
 };
 use std::sync::Arc;
 
@@ -18,12 +18,24 @@ pub const YELLOW: Color32 = Color32::from_rgb(0xb9, 0x80, 0x22);
 pub const MINE: Color32 = Color32::from_rgb(0xcf, 0xe8, 0xd8);
 pub const REMOVED: Color32 = Color32::from_rgb(0xf4, 0xcd, 0xc3);
 pub const NIGHT: Color32 = Color32::from_rgb(0x1d, 0x2b, 0x30);
+/// 층 이름이 있는 띠.
+pub const TEAL: Color32 = Color32::from_rgb(0x3f, 0x5f, 0x66);
+/// 어두운 띠 위의 덜 중요한 글.
+pub const MIST: Color32 = Color32::from_rgb(0xb4, 0xc4, 0xbf);
+/// 고른 것, 새 소식.
+pub const SAND: Color32 = Color32::from_rgb(0xf3, 0xd9, 0xa0);
+/// 쉬거나 없는 것.
+pub const STONE: Color32 = Color32::from_rgb(0xe3, 0xdd, 0xcf);
 
 /// 한 픽셀 글꼴이라 12의 배수에서 또렷함.
 pub const SMALL: f32 = 12.0;
 /// Galmuri14는 15에서 또렷함.
 pub const BODY: f32 = 15.0;
 const LINE: f32 = 3.0;
+
+fn thick() -> FontFamily {
+    FontFamily::Name("bold".into())
+}
 
 fn big() -> FontFamily {
     FontFamily::Name("big".into())
@@ -42,6 +54,10 @@ pub fn set(ctx: &Context) {
         "big",
         FontData::from_static(include_bytes!("../assets/fonts/Galmuri14.ttf")),
     );
+    add(
+        "bold",
+        FontData::from_static(include_bytes!("../assets/fonts/Galmuri11-Bold.ttf")),
+    );
     // 도구 화면 글꼴은 윈도에 있는 것을 씀. 없으면 egui 기본 글꼴
     let mut mono = vec![];
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:/Windows".into());
@@ -56,6 +72,7 @@ pub fn set(ctx: &Context) {
     let after = |first: &str| [vec![first.to_string()], rest.clone()].concat();
     f.families.insert(FontFamily::Proportional, after("small"));
     f.families.insert(big(), after("big"));
+    f.families.insert(thick(), after("bold"));
     let m = f.families.entry(FontFamily::Monospace).or_default();
     m.splice(0..0, mono);
     ctx.set_fonts(f);
@@ -91,8 +108,8 @@ pub fn set(ctx: &Context) {
             w.corner_radius = CornerRadius::ZERO;
             w.expansion = 0.0;
         }
-        v.widgets.inactive.bg_stroke = Stroke::new(2.0, INK);
-        v.widgets.hovered.bg_stroke = Stroke::new(2.0, INK);
+        v.widgets.inactive.bg_stroke = Stroke::new(LINE, INK);
+        v.widgets.hovered.bg_stroke = Stroke::new(LINE, INK);
     });
 }
 
@@ -129,13 +146,14 @@ pub fn mouse_button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
 }
 
 fn button_with(ui: &mut Ui, text: &str, fill: Color32, sense: Sense) -> Response {
-    let dark = [RED, GREEN, INK].contains(&fill);
-    let color = if dark { CARD } else { INK };
+    let color = on(fill);
     let b = Button::new(small(text).color(color))
         .fill(fill)
         .stroke(line())
         .sense(sense);
     let r = ui.add(b);
+    let down = r.is_pointer_button_down_on() && ui.is_enabled();
+    bevel(ui, r.rect.shrink(LINE), 3.0, shade(fill), down);
     if r.hovered() && ui.is_enabled() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -148,5 +166,60 @@ pub fn badge(ui: &mut Ui, text: &str, fill: Color32) {
         .fill(fill)
         .stroke(Stroke::new(2.0, INK))
         .inner_margin(Margin::symmetric(6, 3))
-        .show(ui, |ui| ui.label(small(text).color(CARD)));
+        .show(ui, |ui| ui.label(small(text).color(on(fill))));
+}
+
+/// 바탕 위에서 읽히는 글자색.
+fn on(fill: Color32) -> Color32 {
+    let dark = [RED, GREEN, INK, NIGHT, YELLOW, MUTED].contains(&fill);
+    if dark { CARD } else { INK }
+}
+
+/// 입체로 보이게 하는 그늘의 색.
+fn shade(fill: Color32) -> Color32 {
+    match fill {
+        CARD | PAPER => SHADE,
+        SHADE => Color32::from_rgb(0xcb, 0xbb, 0x97),
+        _ => fill.lerp_to_gamma(INK, 0.3),
+    }
+}
+
+/// 네모의 오른쪽과 아래에 그늘을 넣음. 누르고 있으면 반대쪽.
+fn bevel(ui: &Ui, r: Rect, wide: f32, color: Color32, down: bool) {
+    let (a, b) = if down {
+        let side = Rect::from_min_size(r.min, vec2(wide, r.height()));
+        (side, Rect::from_min_size(r.min, vec2(r.width(), wide)))
+    } else {
+        let side = Rect::from_min_max(r.right_top() - vec2(wide, 0.0), r.max);
+        let under = Rect::from_min_max(r.left_bottom() - vec2(0.0, wide), r.max);
+        (side, under)
+    };
+    ui.painter().rect_filled(a, 0.0, color);
+    ui.painter().rect_filled(b, 0.0, color);
+}
+
+/// 종이 한 장. 칸의 바탕과 테두리.
+pub fn sheet(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    const EDGE: f32 = 18.0;
+    let r = ui.max_rect();
+    ui.painter().rect_filled(r, 0.0, INK);
+    ui.painter().rect_filled(r.shrink(LINE), 0.0, CARD);
+    ui.painter().rect_filled(r.shrink(LINE + 2.0), 0.0, PAPER);
+    bevel(ui, r.shrink(LINE), 4.0, SHADE, false);
+    let inside = UiBuilder::new().max_rect(r.shrink(EDGE));
+    ui.scope_builder(inside, body);
+}
+
+pub fn thick_font(size: f32) -> FontId {
+    FontId::new(size, thick())
+}
+
+/// 작고 굵은 글.
+pub fn bold(text: impl Into<String>) -> RichText {
+    RichText::new(text).size(SMALL).family(thick())
+}
+
+/// 큰 제목.
+pub fn title(text: impl Into<String>) -> RichText {
+    bold(text).size(SMALL * 2.0)
 }

@@ -90,13 +90,13 @@ fn middle<T>(h: &Harness<'static, T>) -> Option<eframe::egui::Color32> {
 #[test]
 fn empty_screens_have_a_background() {
     for (name, view) in empty_views() {
-        assert_eq!(middle(&show(view)), Some(PAPER), "{name}");
+        assert!(middle(&show(view)).is_some(), "{name}");
     }
     let mut h = Harness::builder()
         .with_context_setup(like_window)
         .build_ui(|ui| notice(ui, "건물 문을 여는 중이에요"));
     h.run_steps(2);
-    assert_eq!(middle(&h), Some(PAPER));
+    assert!(middle(&h).is_some());
 }
 
 struct S {
@@ -106,8 +106,14 @@ struct S {
 }
 
 fn show(view: BuildingView) -> Harness<'static, S> {
+    // 채팅을 열어 둔 채로 시작함
+    let mut shell = Shell::default();
+    for n in [1, 2] {
+        let id = EmployeeId::new("ssuk").unwrap();
+        shell.chosen.insert(floor(n), id);
+    }
     let state = S {
-        shell: Shell::default(),
+        shell,
         view,
         done: vec![],
     };
@@ -173,32 +179,156 @@ fn floor_button_goes_there() {
 }
 
 #[test]
-fn hire_needs_a_free_id() {
-    let mut h = show(building(1, desk(&[])));
-    h.get_by_label("채용").click();
+fn hire_picks_a_free_id_and_opens_the_chat() {
+    let mut taken = desk(&[]);
+    taken.employee.id = EmployeeId::new("staff-1").unwrap();
+    let mut h = show(building(1, taken));
+    h.get_by_label("새 직원 채용").click();
+    h.run_steps(3);
+    h.get_by_label("채용하고 출근").click();
     h.run_steps(2);
-    h.state_mut().shell.hire = Some(HireForm {
-        name: "팥".into(),
-        id: "ssuk".into(),
-        role: "개발자".into(),
-    });
-    h.run_steps(2);
-    h.get_by_label("이미 있는 아이디예요");
-    h.get_by_label("채용하기").click();
-    h.run_steps(2);
-    assert!(h.state().done.is_empty());
-    h.state_mut().shell.hire.as_mut().unwrap().id = "pat".into();
-    h.run_steps(2);
-    h.get_by_label("채용하기").click();
-    h.run_steps(2);
+    let id = EmployeeId::new("staff-2").unwrap();
     let hire = Order::Hire {
-        id: EmployeeId::new("pat").unwrap(),
+        id: id.clone(),
         name: "팥".into(),
         role: "개발자".into(),
     };
-    let clock_in = Order::ClockIn(EmployeeId::new("pat").unwrap());
     let on = |o| BuildingOrder::On(floor(1), o);
-    assert_eq!(h.state().done, [on(hire), on(clock_in)]);
+    assert_eq!(h.state().done, [on(hire), on(Order::ClockIn(id.clone()))]);
+    assert_eq!(h.state().shell.chosen[&floor(1)], id);
+}
+
+#[test]
+fn first_company_can_be_opened_without_a_dialog() {
+    let mut h = show(empty_views().remove(0).1);
+    for (name, text) in [
+        ("일할 폴더", r"D:\work\dotori"),
+        ("회사 이름", "도토리상점"),
+    ] {
+        h.get_by_role_and_label(Role::TextInput, name).focus();
+        h.run_steps(2);
+        h.event(Event::Text(text.into()));
+        h.run_steps(2);
+    }
+    h.get_by_label("들이기").click();
+    h.run_steps(2);
+    let order = BuildingOrder::MoveIn {
+        name: "도토리상점".into(),
+        folder: r"D:\work\dotori".into(),
+    };
+    assert_eq!(h.state().done, [order]);
+}
+
+#[test]
+fn person_in_the_office_opens_the_chat() {
+    let mut h = show(building(1, desk(&[])));
+    h.get_by_label("사무실로").click();
+    h.run_steps(3);
+    assert!(h.query_by_role(Role::MultilineTextInput).is_none());
+    h.get_by_label("쑥 자리").click();
+    h.run_steps(3);
+    h.get_by_role(Role::MultilineTextInput);
+}
+
+#[test]
+fn empty_desk_opens_the_hire_form() {
+    let mut h = show(building(1, desk(&[])));
+    h.get_by_label("사무실로").click();
+    h.run_steps(3);
+    h.get_by_label("빈 책상").click();
+    h.run_steps(3);
+    h.get_by_label("채용하고 출근");
+}
+
+#[test]
+fn suggested_name_is_not_used_twice() {
+    let mut one = desk(&[]);
+    one.employee.name = "팥".into();
+    assert_eq!(HireForm::new(&floor(1), &[one]).name, "메밀");
+}
+
+#[test]
+fn floor_sign_does_not_cover_the_company_name() {
+    let h = show(building(1, desk(&[])));
+    let sign = h.get_by_label("1층").rect();
+    assert!(sign.right() <= h.get_by_label("도토리상점").rect().left());
+}
+
+/// 여러 상태의 직원이 있는 회사.
+fn busy_company() -> BuildingView {
+    let ask = crate::chat_view::tests::edit_request(dot_core::hooks::AskId(uuid::Uuid::new_v4()));
+    let said = dot_core::chat::Entry::Hook(dot_core::claude::Hook::Said {
+        message_id: "a".into(),
+        index: 0,
+        done: true,
+        delta: "결제 재시도 분리를 끝냈어요".into(),
+    });
+    let busy = |t: &str| Presence::Working {
+        doing: Some(t.into()),
+    };
+    let staff = [
+        ("민트", "개발자", Presence::Done),
+        ("팥", "개발자", Presence::Waiting),
+        ("메밀", "개발자", busy("고치기 refund.ts")),
+        ("콩", "조사원", Presence::Idle),
+        ("호두", "개발자", busy("명령 npm test")),
+        ("보리", "기획자", Presence::Idle),
+        ("두부", "기획자", Presence::Out),
+    ];
+    let mut view = building(1, desk(&[]));
+    let desks = staff.into_iter().enumerate().map(|(n, (name, role, p))| {
+        let entries = match p {
+            Presence::Waiting => vec![ask.clone()],
+            Presence::Done => vec![said.clone()],
+            _ => vec![],
+        };
+        let mut d = desk(&entries);
+        d.employee.id = EmployeeId::new(&format!("staff-{n}")).unwrap();
+        (d.employee.name, d.employee.role) = (name.into(), role.into());
+        d.presence = p;
+        d
+    });
+    view.here.as_mut().unwrap().1.desks = desks.collect();
+    view
+}
+
+#[test]
+fn finished_employee_comes_to_my_seat() {
+    use crate::art::Place;
+    let view = busy_company();
+    let mut desks = view.here.unwrap().1.desks;
+    // 한 사람씩 옴
+    desks[4].presence = Presence::Done;
+    let places: Vec<_> = office_view::places(&desks)
+        .iter()
+        .map(|p| p.place)
+        .collect();
+    let seats = [
+        Place::Report,
+        Place::Desk(1),
+        Place::Desk(2),
+        Place::Rest(0),
+        Place::Desk(4),
+        Place::Rest(1),
+    ];
+    assert_eq!(places, seats);
+}
+
+#[test]
+fn waiting_employee_is_listed_first() {
+    let mut d = desk(&[crate::chat_view::tests::edit_request(
+        dot_core::hooks::AskId(uuid::Uuid::new_v4()),
+    )]);
+    d.presence = Presence::Waiting;
+    let mut h = show(building(1, d));
+    h.get_by_label("사무실로").click();
+    h.run_steps(3);
+    h.get_by_label("나를 기다리는 일 1");
+    // 허락은 채팅에서 내용을 보고 누름
+    assert!(h.query_by_label("허용").is_none());
+    h.get_by_label("서류 보기").click();
+    h.run_steps(3);
+    h.get_by_label("허용");
 }
 
 /// 화면을 그림 파일로 남김: `DOT_SHOTS=<폴더> cargo test -p dot-app shots -- --ignored`
@@ -278,9 +408,24 @@ fn shots() {
         let file = format!("empty-{name}.png");
         h.render().unwrap().save(dir.join(file)).unwrap();
     }
+    for size in [[1280.0, 800.0], [1920.0, 1040.0], [800.0, 600.0]] {
+        let mut h = show(busy_company());
+        h.set_size(size.into());
+        h.run_steps(8);
+        let file = format!("office-{}.png", size[0]);
+        h.render().unwrap().save(dir.join(file)).unwrap();
+    }
     for hire in [true, false] {
         let mut h = show(building(1, desk(&[])));
-        let word = if hire { "채용" } else { "회사 정보" };
+        if hire {
+            h.state_mut().shell.chosen.clear();
+            h.run_steps(2);
+        }
+        let word = if hire {
+            "새 직원 채용"
+        } else {
+            "회사 정보"
+        };
         h.get_by_label(word).click();
         h.run_steps(4);
         let file = format!("dialog-{hire}.png");

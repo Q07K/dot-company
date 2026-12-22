@@ -23,7 +23,9 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 | `store.rs` | 회사와 채팅을 파일로 저장 |
 | `crates/dot-app` | 화면 |
 | `worker.rs` | 건물을 다른 스레드에서 돌리고 바뀐 모습만 화면에 넘김 |
-| `shell.rs` | 왼쪽 층과 직원 목록, 대화 상자 |
+| `shell.rs` | 화면 배치: 위 띠, 층, 오른쪽 칸, 대화 상자 |
+| `office_view.rs`, `art.rs` | 사무실과 그 안의 직원, 픽셀 그림 |
+| `theme.rs` | 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
 | `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
 | `tool_screen.rs`, `keys.rs` | 도구 화면 그리기, 키 입력 보내기 |
 

@@ -14,11 +14,17 @@ use std::sync::Arc;
 /// 새로 뜬 칸이 커서 밑에 나타나 잘못 눌리는 일을 막음(초).
 const SETTLE: f64 = 0.5;
 const TALLEST: f32 = 260.0;
+/// 나를 기다리는 칸의 왼쪽 빨간 띠.
+const MARK: f32 = 6.0;
 
 /// 아직 답하지 않은 결재. 사람이 누르면 답을 돌려줌.
 pub fn approval_card(ui: &mut Ui, id: AskId, ask: &Ask, reason: &mut String) -> Option<Answer> {
     let mut answer = None;
-    theme::boxed(CARD).show(ui, |ui| {
+    let card = theme::boxed(CARD).outer_margin(Margin {
+        left: MARK as i8,
+        ..Margin::ZERO
+    });
+    let shown = card.show(ui, |ui| {
         ui.set_width(ui.available_width());
         body(ui, id, ask, true);
         ui.separator();
@@ -43,6 +49,11 @@ pub fn approval_card(ui: &mut Ui, id: AskId, ask: &Ask, reason: &mut String) -> 
         });
         ui.label(small("누르기 전에는 하지 않아요").color(MUTED));
     });
+    let mark = Rect::from_min_size(
+        shown.response.rect.min,
+        vec2(MARK, shown.response.rect.height()),
+    );
+    ui.painter().rect_filled(mark, 0.0, RED);
     if answer.is_some() {
         reason.clear();
         let now = ui.input(|i| i.time);
@@ -66,21 +77,24 @@ fn settled(ui: &Ui, id: AskId) -> bool {
     now - since >= SETTLE
 }
 
-/// 이미 답한 결재에도 같은 내용을 보임.
-pub fn body(ui: &mut Ui, id: AskId, ask: &Ask, waiting: bool) {
-    let title = match &ask.change {
+pub fn title(ask: &Ask) -> String {
+    match &ask.change {
         Change::Edit { .. } => "파일을 고쳐도 될까요?".into(),
         Change::Write { .. } => "파일을 이 내용으로 써도 될까요?".into(),
         Change::Command { .. } => "명령을 실행해도 될까요?".into(),
         Change::Other { .. } | Change::NeedsToolScreen => {
             format!("{} 도구를 써도 될까요?", ask.tool)
         }
-    };
+    }
+}
+
+/// 이미 답한 결재에도 같은 내용을 보임.
+pub fn body(ui: &mut Ui, id: AskId, ask: &Ask, waiting: bool) {
     ui.horizontal_wrapped(|ui| {
         if waiting {
             theme::badge(ui, "결재 요청", RED);
         }
-        ui.label(title);
+        ui.label(title(ask));
     });
     if !waiting && ask.change != Change::NeedsToolScreen {
         let key = Id::unique(("unfolded", id.0));

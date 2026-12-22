@@ -2,7 +2,8 @@
 
 use crate::{
     approval_card::{self, approval_card},
-    theme::{self, CARD, GREEN, INK, MINE, MUTED, PAPER, RED, SHADE, YELLOW, small},
+    office_view::portrait,
+    theme::{self, CARD, GREEN, INK, MINE, MUTED, PAPER, RED, SAND, SHADE, STONE, YELLOW, small},
     tool_screen::ToolScreen,
 };
 use dot_core::{
@@ -25,6 +26,8 @@ pub enum ChatAction {
     Answer(AskId, Answer),
     OpenScreen,
     CloseScreen,
+    /// 채팅을 닫고 사무실로 돌아감.
+    Leave,
     ClockIn,
     ClockOut,
     StartFresh,
@@ -43,6 +46,8 @@ pub struct Talk {
     /// 한글을 조합하는 중인지.
     composing: bool,
     older: usize,
+    /// 이 직원의 얼굴.
+    look: usize,
     /// 일하는 중에 퇴근을 눌러 다시 묻는 중.
     leaving: bool,
 }
@@ -70,28 +75,35 @@ impl Talk {
 pub fn chat(
     ui: &mut Ui,
     desk: &Desk,
+    look: usize,
     talk: &mut Talk,
     screen: Option<&mut ToolScreen>,
 ) -> ChatAction {
+    talk.look = look;
     talk.take_back(desk);
     // 부르는 쪽이 층과 직원마다 다른 범위를 줌. 되돌리기 기록이 다른 직원과 섞이지 않게 함
     let draft = ui.scope_id().with("draft");
     let mut action = ChatAction::None;
     let bar = Frame::new().inner_margin(Margin::symmetric(16, 12));
-    Panel::top("chat header")
+    let head = Panel::top("chat header")
+        .show_separator_line(false)
         .frame(bar.fill(PAPER))
         .show(ui, |ui| header(ui, desk, talk, &mut action));
-    Panel::bottom("chat input")
+    let foot = Panel::bottom("chat input")
+        .show_separator_line(false)
         .frame(bar.fill(SHADE))
         .show(ui, |ui| input(ui, draft, desk, talk, &mut action));
+    let mut lines = vec![head.response.rect.bottom(), foot.response.rect.top()];
     if let ScreenWish::Open { why } = desk.screen {
         // 저절로 열린 화면이 키보드를 가져가면 채팅에 치던 엔터가 도구의 질문에 답하게 됨
         let grab = matches!(why, Why::Asked | Why::Command) && talk.draft.is_empty();
         let tall = (ui.available_height() * 0.6).max(160.0);
-        Panel::bottom("tool screen")
+        let tool = Panel::bottom("tool screen")
             .exact_size(tall)
+            .show_separator_line(false)
             .frame(bar.fill(SHADE))
             .show(ui, |ui| tool(ui, why, grab, screen, &mut action));
+        lines.push(tool.response.rect.top());
     }
     Frame::new()
         .fill(PAPER)
@@ -100,19 +112,23 @@ pub fn chat(
             ui.set_min_size(ui.available_size());
             items(ui, desk, talk, &mut action);
         });
+    for y in lines {
+        ui.painter()
+            .hline(ui.max_rect().x_range(), y, theme::line());
+    }
     action
 }
 
 pub fn presence(p: &Presence) -> (&'static str, eframe::egui::Color32) {
     match p {
-        Presence::Out => ("퇴근", MUTED),
-        Presence::Starting => ("출근하는 중", YELLOW),
-        Presence::Idle => ("대기", GREEN),
-        Presence::Working { .. } => ("일하는 중", YELLOW),
+        Presence::Out => ("퇴근", STONE),
+        Presence::Starting => ("출근하는 중", SAND),
+        Presence::Idle => ("대기", STONE),
+        Presence::Working { .. } => ("일하는 중", MINE),
         Presence::Waiting => ("결재 요청", RED),
-        Presence::Done => ("다 했어요", GREEN),
+        Presence::Done => ("다 했어요", SAND),
         Presence::Trouble => ("문제 있음", RED),
-        Presence::Unknown => ("상태 모름", MUTED),
+        Presence::Unknown => ("상태 모름", STONE),
     }
 }
 
@@ -122,11 +138,20 @@ fn header(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
         Presence::Starting | Presence::Working { .. } | Presence::Waiting
     );
     ui.horizontal(|ui| {
-        ui.label(&desk.employee.name);
-        let (word, color) = presence(&desk.presence);
-        theme::badge(ui, word, color);
-        ui.label(small(&desk.employee.role).color(MUTED));
+        portrait(ui, talk.look, 2.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.label(theme::title(&desk.employee.name));
+                let (word, color) = presence(&desk.presence);
+                theme::badge(ui, word, color);
+            });
+            ui.label(small(&desk.employee.role).color(MUTED));
+        });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::button(ui, "사무실로", CARD).clicked() {
+                *action = ChatAction::Leave;
+            }
             if desk.presence == Presence::Out || desk.failed.is_some() {
                 return;
             }
@@ -219,7 +244,7 @@ fn items(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
                 ui.push_id(n, |ui| one(ui, item, busy && n >= latest, talk, action));
             }
             for text in &desk.pending {
-                bubble(ui, text, true);
+                bubble(ui, text, None);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     let word = match desk.presence {
                         Presence::Starting => "출근하면 전할게요",
@@ -234,9 +259,9 @@ fn items(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
 
 fn one(ui: &mut Ui, item: &Item, now: bool, talk: &mut Talk, action: &mut ChatAction) {
     match item {
-        Item::Me { text } | Item::Command { text } => bubble(ui, text, true),
+        Item::Me { text } | Item::Command { text } => bubble(ui, text, None),
         Item::Said { text, done } => {
-            bubble(ui, text, false);
+            bubble(ui, text, Some(talk.look));
             if !done {
                 ui.label(small("말하는 중…").color(MUTED));
             }
@@ -274,16 +299,21 @@ fn one(ui: &mut Ui, item: &Item, now: bool, talk: &mut Talk, action: &mut ChatAc
     }
 }
 
-fn bubble(ui: &mut Ui, text: &str, mine: bool) {
+/// `face`가 없으면 내 말.
+fn bubble(ui: &mut Ui, text: &str, face: Option<usize>) {
+    let mine = face.is_none();
     // 칸의 안쪽 여백과 테두리
     const EDGE: f32 = 30.0;
     let font = TextStyle::Body.resolve(ui.style());
     let widest = ui.available_width() * 0.85 - EDGE;
     let size = ui.painter().layout(text.into(), font, INK, widest).size();
     let fill = if mine { MINE } else { CARD };
-    ui.horizontal(|ui| {
-        if mine {
-            ui.add_space(ui.available_width() - size.x.ceil() - EDGE);
+    ui.horizontal_top(|ui| {
+        match face {
+            Some(look) => portrait(ui, look, 1.0),
+            None => {
+                ui.add_space(ui.available_width() - size.x.ceil() - EDGE);
+            }
         }
         theme::boxed(fill).show(ui, |ui| {
             ui.set_width(size.x.ceil());
