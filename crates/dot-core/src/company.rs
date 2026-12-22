@@ -33,6 +33,8 @@ use uuid::Uuid;
 const SILENCE: Duration = Duration::from_secs(10);
 /// 결재를 기다린다는데 이만큼 결재 요청이 안 오면 도구 화면에서 답해야 함.
 const NO_CARD: Duration = Duration::from_secs(1);
+/// 결재에 답한 뒤 상태가 바뀌지 않아도 밀린 글을 보내기까지.
+const ANSWERED: Duration = Duration::from_secs(2);
 const COLS: u16 = 120;
 const ROWS: u16 = 40;
 const AWAY_NOTICE: &str = "앱이 꺼진 동안의 대화는 여기에 없어요";
@@ -269,6 +271,8 @@ struct Seat {
     replies: HashMap<AskId, oneshot::Sender<Answer>>,
     /// 차례를 기다리는 말. 한 직원에게는 하나씩 보냄.
     outbox: VecDeque<String>,
+    /// 방금 결재에 답함. 묻던 화면이 닫힐 때까지 글을 보내지 않음.
+    answered: Option<Instant>,
     sending: Option<String>,
 }
 
@@ -284,6 +288,7 @@ impl Seat {
             failed: None,
             replies: HashMap::new(),
             outbox: VecDeque::new(),
+            answered: None,
             sending: None,
         }
     }
@@ -361,6 +366,7 @@ impl Seat {
         let was_blocked = live.is_blocked();
         live.reported |= status.is_some();
         live.status = status;
+        self.answered = None;
         let blocked = live.is_blocked();
         if live.reported {
             self.close(Why::FirstStart);
@@ -634,7 +640,10 @@ impl Company {
             return;
         }
         // 결재를 기다리는 동안에는 글과 엔터가 허용이나 거절이 될 수 있음. 답한 뒤 상태가 바뀌면 보냄
-        if !seat.replies.is_empty() || seat.live.as_ref().is_some_and(Live::is_blocked) {
+        if !seat.replies.is_empty()
+            || seat.answered.is_some()
+            || seat.live.as_ref().is_some_and(Live::is_blocked)
+        {
             return;
         }
         let Some(text) = seat.outbox.pop_front() else {
@@ -691,6 +700,7 @@ impl Company {
         {
             live.blocked = Some(now);
         }
+        seat.answered = Some(now);
         let how = match &answer {
             Answer::Allow => Answered::Allowed,
             Answer::Deny { message } => Answered::Denied {
@@ -856,8 +866,11 @@ impl Company {
                 self.record(&employee, Entry::Asked { id, ask });
             }
             Incoming::AskGone { employee, id } => {
-                let seat = self.seats.get_mut(&employee);
-                if seat.is_some_and(|s| s.replies.remove(&id).is_some()) {
+                let now = self.now;
+                if let Some(seat) = self.seats.get_mut(&employee)
+                    && seat.replies.remove(&id).is_some()
+                {
+                    seat.answered = Some(now);
                     self.record(&employee, answered(id, Answered::Elsewhere));
                 }
             }
@@ -879,7 +892,12 @@ impl Company {
         while let Ok(s) = self.rx.try_recv() {
             self.signal(s);
         }
-        for seat in self.seats.values_mut() {
+        let mut free = vec![];
+        for (id, seat) in &mut self.seats {
+            if seat.answered.is_some_and(|a| now >= a + ANSWERED) {
+                seat.answered = None;
+                free.push(id.clone());
+            }
             let asking = !seat.replies.is_empty();
             let Some(live) = &mut seat.live else { continue };
             if !live.reported && !live.looked && now >= live.since + SILENCE {
@@ -893,6 +911,9 @@ impl Company {
                 live.blocked = None;
                 seat.open(Why::NoButtons);
             }
+        }
+        for id in free {
+            self.send_next(&id);
         }
     }
 

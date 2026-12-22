@@ -73,8 +73,8 @@ fn nothing_moves_when_a_button_is_hovered_or_pressed() {
             h.event(Event::PointerMoved(at));
             h.run_steps(3);
             assert_eq!(moved(&before, &h), [], "{name}: {button} 위에 올림");
-            // 사무실 안에서 누르고 옮기면 사무실이 끌려 옴
-            if button.ends_with("자리") || button.ends_with("빈 책상") {
+            // 사무실 안에서 밖으로 끌면 사무실이 따라오는 것이 맞음. 아래 시험에서 봄
+            if in_office(button) {
                 continue;
             }
             press(&mut h, at, true);
@@ -84,6 +84,32 @@ fn nothing_moves_when_a_button_is_hovered_or_pressed() {
             press(&mut h, away, false);
             assert_eq!(moved(&before, &h), [], "{name}: {button} 뗌");
         }
+    }
+}
+
+fn in_office(button: &str) -> bool {
+    button.ends_with(" 자리") || button.ends_with(" 빈 책상")
+}
+
+#[test]
+fn office_stays_when_the_hand_trembles_on_a_person() {
+    let open = || {
+        let mut h = show(busy_company());
+        h.set_size([1601.0, 901.0].into());
+        h.run_steps(5);
+        h
+    };
+    let all: Vec<_> = spots(&open());
+    let seats: Vec<_> = all.iter().filter(|(n, _)| in_office(n)).collect();
+    assert!(seats.len() > 3);
+    for (seat, rect) in seats {
+        let (mut h, at) = (open(), rect.center());
+        h.event(Event::PointerMoved(at));
+        press(&mut h, at, true);
+        assert_eq!(moved(&all, &h), [], "{seat} 누름");
+        h.event(Event::PointerMoved(at + vec2(2.0, 1.0)));
+        h.run_steps(3);
+        assert_eq!(moved(&all, &h), [], "{seat} 누른 채 떨림");
     }
 }
 

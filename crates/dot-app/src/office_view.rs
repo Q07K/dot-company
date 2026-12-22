@@ -12,6 +12,7 @@ use eframe::egui::{
     Align2, Color32, CursorIcon, FontId, Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2,
     scroll_area::{ScrollBarVisibility, ScrollSource},
+    style::ScrollAnimation,
     vec2,
 };
 
@@ -19,6 +20,8 @@ use eframe::egui::{
 const SCALE: f32 = 2.0;
 /// 낮은 창에서 가려도 되는 벽 위쪽.
 const CUT: i32 = 31;
+/// 이보다 멀리 끌어야 사무실이 움직임.
+const TREMBLE: f32 = 6.0;
 
 /// 나를 기다리는 까닭.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +102,7 @@ pub struct Office {
     /// 채팅을 열기 전에 보던 자리. 채팅 중에 사람이 옮기면 돌아가지 않음.
     before: Vec2,
     moved: bool,
+    dragging: bool,
 }
 
 /// 사무실에서 누른 것.
@@ -146,9 +150,7 @@ impl Office {
             .id_salt("office")
             .auto_shrink(false)
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-            .on_hover_cursor(CursorIcon::Grab)
-            .on_drag_cursor(CursorIcon::Grabbing)
-            .scroll_source(ScrollSource::ALL);
+            .scroll_source(ScrollSource::MOUSE_WHEEL);
         let scroll = if find && chosen.is_none() && !self.moved {
             scroll.scroll_offset(self.before)
         } else {
@@ -156,7 +158,19 @@ impl Office {
         };
         let out = scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let (rect, _) = ui.allocate_exact_size(room, Sense::hover());
+            let (rect, floor) = ui.allocate_exact_size(room, Sense::drag());
+            let floor = floor.on_hover_cursor(CursorIcon::Grab);
+            // 직원을 누를 때 손이 조금 떨려도 사무실이 따라 움직이지 않게 함
+            let from = ui.input(|i| i.pointer.press_origin());
+            let far = |from: Pos2| {
+                let now = floor.interact_pointer_pos();
+                now.is_some_and(|p| p.distance(from) > TREMBLE)
+            };
+            self.dragging = floor.dragged() && (self.dragging || from.is_some_and(far));
+            if self.dragging {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                ui.scroll_with_delta_animation(floor.drag_delta(), ScrollAnimation::none());
+            }
             let rect = Rect::from_min_size(rect.min.round(), size);
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
@@ -196,13 +210,13 @@ impl Office {
                 .pointer
                 .latest_pos()
                 .is_some_and(|p| out.inner_rect.contains(p));
-            here && (i.pointer.is_decidedly_dragging() || i.smooth_scroll_delta() != Vec2::ZERO)
+            here && i.smooth_scroll_delta() != Vec2::ZERO
         });
         if chosen.is_none() {
             self.before = out.state.clamped_offset();
             self.moved = false;
         } else {
-            self.moved |= moved;
+            self.moved |= moved || self.dragging;
         }
         out.inner
     }

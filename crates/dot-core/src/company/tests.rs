@@ -599,6 +599,28 @@ async fn text_waits_while_an_approval_is_open() {
 }
 
 #[tokio::test]
+async fn text_goes_after_the_answer_without_a_new_status() {
+    let mut b = Bench::with_ssuk().await;
+    b.status("working").await;
+    let (ask, _answer) = b.ask("Bash").await;
+    b.say("하나").await;
+    b.answer(ask, Answer::Allow).await;
+    b.settle().await;
+    // 묻던 화면이 아직 닫히지 않았을 수 있음
+    assert!(b.core.sent.lock().unwrap().is_empty());
+    b.at(2500).await;
+    b.settle().await;
+    assert_eq!(*b.core.sent.lock().unwrap(), ["하나"]);
+    let (ask, _answer) = b.ask("Bash").await;
+    b.say("둘").await;
+    let employee = id("ssuk");
+    b.c.on_hook(Incoming::AskGone { employee, id: ask }).await;
+    b.at(5000).await;
+    b.settle().await;
+    assert_eq!(*b.core.sent.lock().unwrap(), ["하나", "둘"]);
+}
+
+#[tokio::test]
 async fn text_to_absent_employee_is_kept() {
     let mut b = Bench::new().await;
     b.c.order(hire("ssuk")).await.unwrap();
