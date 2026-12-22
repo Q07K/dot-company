@@ -516,3 +516,16 @@ async fn unreadable_tools_file_is_not_overwritten() {
     assert!(matches!(opened, Err(StoreError::Broken { .. })));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{깨짐");
 }
+
+#[tokio::test]
+async fn closing_the_app_ends_the_tool_terminal_but_not_the_companies() {
+    let mut b = Bench::new().await;
+    b.move_in("하나").await;
+    let open = ToolOrder::Open {
+        tool: ToolId::Claude,
+        login: false,
+    };
+    b.tool(open).await.unwrap();
+    b.b.leave().await;
+    assert_eq!(*b.sessions.stopped.lock().unwrap(), ["dot-tools"]);
+}

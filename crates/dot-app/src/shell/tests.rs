@@ -704,7 +704,7 @@ pub(super) fn with_tools(mut view: BuildingView) -> BuildingView {
         claude: Fit::Works,
         codex: Fit::NoDoor,
     };
-    let mut good = LocalModel::new("집 서버", "http://localhost:18702", "qwen3-coder").unwrap();
+    let mut good = LocalModel::new("집 서버", "http://localhost:8000", "qwen3-coder").unwrap();
     good.checked = Some(works);
     let mut weak = LocalModel::new("작은 모델", "http://localhost:11434", "gemma3:4b").unwrap();
     weak.checked = Some(ModelState {
@@ -732,7 +732,7 @@ pub(super) fn with_tools(mut view: BuildingView) -> BuildingView {
         ]
         .into(),
         herdr: Some("0.1.23".into()),
-        git: Some("2.51.0".into()),
+        git: Some("2.51.0.windows.1".into()),
     };
     let user = |name: &str, tool, look, presence| User {
         tool,
@@ -965,4 +965,12 @@ fn other_tools_can_be_seen_while_a_terminal_is_open() {
     h.get_by_label("Codex · 로그인 필요").click();
     h.run_steps(3);
     h.get_by_label("닫기");
+}
+
+#[test]
+fn long_versions_stay_clear_of_the_badge() {
+    let h = tool_room();
+    let git = h.get_by_label_contains("Git (sh").rect();
+    let found = h.get_all_by_label("찾음").last().unwrap().rect();
+    assert!(git.right() + 4.0 <= found.left(), "{git:?} {found:?}");
 }

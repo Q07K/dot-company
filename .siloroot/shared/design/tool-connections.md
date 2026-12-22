@@ -2,7 +2,7 @@
 type: design
 status: 사용 중
 created: 2026-12-22
-related: [shared/design/local-models.md, shared/design/employee-management.md, shared/design/herdr-core-api.md, shared/requirements/first-version.md, shared/issues/sh-not-on-path.md, shared/issues/trial-trusted-hooks.md]
+related: [shared/design/local-models.md, shared/design/employee-management.md, shared/design/herdr-core-api.md, shared/requirements/first-version.md, shared/issues/sh-not-on-path.md, shared/issues/trial-trusted-hooks.md, shared/issues/terminal-lines-shifted.md]
 tags: [도구, herdr]
 ---
 
@@ -47,11 +47,12 @@ tags: [도구, herdr]
 
 - 도구에 로그인 방법이 여럿일 수 있음. 직원이 실제로 쓰는 방법을 함께 보여 줌
     - 시험에서 앱 쪽 환경만 보고 "로그인 안 됨"으로 잘못 판단함. 직원은 `CLAUDE_CODE_OAUTH_TOKEN` 환경 변수로 일하고 있었음
-    - 환경 변수는 있는지만 봄. 값은 읽어서 보여 주거나 기록하지 않음
+    - 앱에 없고 사용자에게 저장된 로그인 변수는 값을 읽어 상태 확인 명령(`claude`, `codex`)에만 넘김. 화면, 기록, 앱의 파일에는 남기지 않음
 - 로그인 여부는 종료 코드가 아니라 출력의 `loggedIn`으로 봄
 - 출력에 이메일과 조직 이름이 섞여 있음. 필요한 칸만 읽고 기록에 남기지 않음
 - 확인하는 때: 앱을 켤 때, "다시 확인"을 누를 때, 도구 설정을 바꿀 때, 도구실에서 연 터미널이 끝나거나 닫힐 때
-- herdr는 사용자에게 저장된 환경 변수로 직원을 실행함. 앱이 받은 환경에 없으면 저장된 것(로그인, 설정 폴더, `Path`)도 봄
+- 앱이 받은 환경에 없으면 사용자에게 저장된 것(로그인, 설정 폴더, `Path`)도 봄
+    - 시험에서 앱에는 없고 저장만 된 로그인으로 직원이 일했음. herdr-core가 저장된 환경으로 실행하는 것으로 보임. 코드로 확인하지는 않음
     - 앱을 켠 뒤 설치한 도구도 "다시 확인"으로 찾음
 - 직접 적은 명령은 프로그램이 있는지만 봄. 어떤 인자를 받는지 몰라 실행해 보지 않음
 
@@ -59,6 +60,7 @@ tags: [도구, herdr]
 
 - 로그인은 도구의 로그인 명령을 앱 안 터미널에서 열어 사람이 함(`claude auth login`, `codex login`)
 - 앱은 비밀번호, 토큰, API 키를 받지도 저장하지도 않음
+- 도구실의 터미널은 닫거나 앱을 끄면 끝남. 직원의 터미널은 앱을 꺼도 계속됨
 - 업데이트, 훅, 폴더 신뢰 질문에 앱이 대신 답하지 않음
 - 로그인이 안 됐거나 찾지 못한 도구로는 채용할 수 없음. 까닭과 도구실로 가는 버튼을 보임
 - 모델과 결재 기준은 기본으로 도구에 정해 둔 사용자의 설정을 따름
@@ -105,4 +107,4 @@ Claude Code 2.1.318, Codex 0.170.0, Windows 기준.
 - [x] 로그인하지 않은 Codex에서 `codex login status`가 내는 값: "Not logged in"
 - [ ] Codex 직원이 낀 회의
 - [ ] Claude Code의 사용 한도가 찼을 때 상태
-- [ ] 로그인 명령을 앱 안 터미널에서 끝까지 할 수 있는지. 터미널에 글을 치고 끝내는 것까지 확인함. 로그인은 사람이 해야 함
+- [ ] 로그인 명령을 앱 안 터미널에서 끝까지 할 수 있는지. 진짜 앱 창에서 터미널을 열고, 글을 치고, 닫는 것까지 확인함. 로그인은 사람이 해야 함

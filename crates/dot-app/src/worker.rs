@@ -9,7 +9,8 @@ use dot_core::{
 use eframe::egui::Context;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, mpsc},
+    time::Duration,
 };
 use tokio::sync::{
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -66,6 +67,16 @@ impl Board {
 pub struct Worker {
     board: Board,
     tx: UnboundedSender<ToWorker>,
+    /// 건물을 돌리는 스레드가 끝나면 끊어짐.
+    done: mpsc::Receiver<()>,
+}
+
+impl Drop for Worker {
+    /// 도구실의 터미널을 끝낼 틈을 줌. 오래 걸리면 기다리지 않음.
+    fn drop(&mut self) {
+        self.tx = unbounded_channel().0;
+        let _ = self.done.recv_timeout(Duration::from_secs(5));
+    }
 }
 
 impl Worker {
@@ -76,12 +87,14 @@ impl Worker {
             ctx,
         };
         let theirs = board.clone();
+        let (end, done) = mpsc::channel::<()>();
         std::thread::spawn(move || {
+            let _end = end;
             if let Err(why) = work(dir, rx, &theirs) {
                 theirs.write(|s| s.fatal = Some(why));
             }
         });
-        Self { board, tx }
+        Self { board, tx, done }
     }
 
     pub fn tell(&self, t: ToWorker) {
@@ -114,7 +127,10 @@ async fn work(
             n = building.next() => building.handle(n).await,
             t = rx.recv() => match t {
                 // 창이 닫힘. 직원은 계속 일함
-                None => return Ok(()),
+                None => {
+                    building.leave().await;
+                    return Ok(());
+                }
                 Some(ToWorker::Order(o)) => {
                     if let Err(why) = building.order(o).await {
                         board.write(|s| s.refused = Some(why.to_string()));

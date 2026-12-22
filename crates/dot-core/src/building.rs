@@ -722,6 +722,14 @@ impl Building {
         });
     }
 
+    /// 앱을 닫기 전에 부름. 도구실의 터미널만 끝내고 직원은 계속 일하게 둠.
+    pub async fn leave(&mut self) {
+        self.close_tool();
+        if let Some(door) = self.tool_door.take() {
+            let _ = door.await;
+        }
+    }
+
     fn close_tool(&mut self) {
         if self.terminal.take().is_none() {
             return;

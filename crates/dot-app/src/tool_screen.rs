@@ -5,6 +5,7 @@ use alacritty_terminal::{
     Term,
     event::{Event as TermEvent, EventListener},
     grid::{Dimensions, Scroll},
+    index::Line,
     term::{Config, TermMode, cell::Flags},
     vte::ansi::{Color as TermColor, NamedColor, Processor},
 };
@@ -75,6 +76,21 @@ impl ModeSwitch {
         let keep = self.tail.len().saturating_sub(LEN - 1);
         self.tail.drain(..keep);
     }
+}
+
+/// 줄 수를 늘리면 `Term`은 지나간 줄을 끌어오지만, Windows의 터미널은 아래에 빈 줄을 더함.
+/// 그대로 두면 그 뒤에 오는 글이 어긋난 줄에 그려지므로 끌어온 만큼 되돌림.
+fn fit(term: &mut Term<Replies>, to: Size) {
+    let (past, cols) = (term.grid().history_size(), term.columns() as u16);
+    term.resize(Size { cols, ..to });
+    let grid = term.grid_mut();
+    let pulled = past.saturating_sub(grid.history_size());
+    if pulled > 0 {
+        grid.scroll_up(&(Line(0)..Line(to.rows.into())), pulled);
+        grid.cursor.point.line -= pulled;
+        grid.saved_cursor.point.line -= pulled;
+    }
+    term.resize(to);
 }
 
 pub struct ToolScreen {
@@ -154,7 +170,7 @@ impl ToolScreen {
         };
         if size != self.size {
             self.size = size;
-            self.term.resize(size);
+            fit(&mut self.term, size);
             self.input.resize(size.cols, size.rows);
         }
         let first = std::mem::take(&mut self.fresh);

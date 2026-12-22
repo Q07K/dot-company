@@ -14,7 +14,7 @@ fn ssuk(tool: ToolId, model: Option<&str>) -> Employee {
 }
 
 fn local() -> LocalModel {
-    LocalModel::new("집 서버", "http://localhost:18702/v1/", "qwen").unwrap()
+    LocalModel::new("집 서버", "http://localhost:8000/v1/", "qwen").unwrap()
 }
 
 fn launch(t: &Tools, e: &Employee) -> Launch {
@@ -80,7 +80,7 @@ fn login_never_goes_to_a_local_model() {
         ..Tools::default()
     };
     let l = launch(&t, &ssuk(ToolId::Claude, Some(&m.id)));
-    assert_eq!(l.env["ANTHROPIC_BASE_URL"], "http://localhost:18702");
+    assert_eq!(l.env["ANTHROPIC_BASE_URL"], "http://localhost:8000");
     // 비우지 않으면 사용자의 로그인 토큰이 그 주소로 감
     for key in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] {
         assert_eq!(l.env[key], "", "{key}");
@@ -92,7 +92,7 @@ fn login_never_goes_to_a_local_model() {
     let l = launch(&t, &ssuk(ToolId::Codex, Some(&m.id)));
     let all = l.argv.join(" ");
     assert!(
-        all.contains(r#"base_url="http://localhost:18702/v1""#),
+        all.contains(r#"base_url="http://localhost:8000/v1""#),
         "{all}"
     );
     assert!(all.contains(r#"model_provider="dot-local""#), "{all}");
@@ -124,7 +124,7 @@ fn own_command_is_split_like_a_shell() {
 #[test]
 fn address_with_a_secret_is_refused() {
     let m = local();
-    assert_eq!(m.address, "http://localhost:18702");
+    assert_eq!(m.address, "http://localhost:8000");
     for bad in [
         "localhost:1",
         "https://a.b",
@@ -237,8 +237,8 @@ async fn model_check_asks_with_tools() {
     assert_eq!(s.names, Ok(vec!["qwen".into(), "gemma".into()]));
     assert_eq!((s.claude, s.codex), (Fit::Works, Fit::NoTools));
     let asked = p.asked.lock().unwrap().clone();
-    assert!(asked.contains(&"http://localhost:18702/v1/messages true".into()));
-    assert!(asked.contains(&"http://localhost:18702/v1/responses true".into()));
+    assert!(asked.contains(&"http://localhost:8000/v1/messages true".into()));
+    assert!(asked.contains(&"http://localhost:8000/v1/responses true".into()));
 }
 
 #[tokio::test]

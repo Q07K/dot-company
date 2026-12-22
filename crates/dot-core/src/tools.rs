@@ -499,7 +499,8 @@ fn fit(said: Result<(u16, String), String>) -> Fit {
     }
 }
 
-/// herdr는 사용자에게 저장된 환경 변수로 직원을 실행함. 앱이 받은 것과 다를 수 있음.
+/// 직원은 사용자에게 저장된 환경 변수로도 일함. 앱이 받은 것과 다를 수 있음.
+/// 값은 상태 확인 명령에만 넘기고 보이거나 저장하지 않음.
 /// 앱을 켠 뒤에 설치하거나 로그인한 것도 여기서 보임.
 fn saved_env(name: &str) -> Option<String> {
     let user = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment");

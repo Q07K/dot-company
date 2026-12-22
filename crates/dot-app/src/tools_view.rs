@@ -274,13 +274,18 @@ fn list(ui: &mut Ui, v: &ToolsView, r: &mut ToolRoom, out: &mut Vec<ToolOrder>) 
             ("herdr-core", &v.states.herdr),
             ("Git (sh 실행에 필요)", &v.states.git),
         ] {
+            let version = found.as_deref().unwrap_or_default();
             ui.horizontal(|ui| {
-                let version = found.as_deref().unwrap_or_default();
-                ui.label(small(format!("{name} {version}").trim()));
-                right(ui, |ui| match found {
-                    Some(_) => theme::badge(ui, "찾음", MINE),
-                    None if v.states.tools.is_empty() => {}
-                    None => theme::badge(ui, "없음", RED),
+                right(ui, |ui| {
+                    match found {
+                        Some(_) => theme::badge(ui, "찾음", MINE),
+                        None if v.states.tools.is_empty() => {}
+                        None => theme::badge(ui, "없음", RED),
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let text = small(format!("{name} {version}").trim());
+                        ui.add(Label::new(text).truncate());
+                    });
                 });
             });
         }
@@ -856,7 +861,7 @@ fn new_model(ui: &mut Ui, v: &ToolsView, r: &mut ToolRoom, out: &mut Vec<ToolOrd
         ui,
         "SSH로만 갈 수 있는 서버는 먼저 터미널에서 포트를 이은 뒤 localhost 주소를 적어 주세요",
     );
-    ui.label(small("ssh -N -L 18702:localhost:18702 내서버").background_color(SHADE));
+    ui.label(small("ssh -N -L 8000:localhost:8000 내서버").background_color(SHADE));
     say(ui, "API 키가 필요한 서버는 아직 쓸 수 없어요");
     say(
         ui,

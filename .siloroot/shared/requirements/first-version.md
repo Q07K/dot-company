@@ -75,7 +75,7 @@ related: [shared/ideas/pixel-company.md, shared/design/tool-connections.md, shar
 | 결정 | `shared/decisions/rust-egui.md`, `shared/decisions/runtime-herdr-core.md`, `shared/decisions/office-layout.md`, `shared/decisions/chat-first.md`, `shared/decisions/floors-as-companies.md` |
 | 설계 | `shared/design/company-mapping.md`, `shared/design/herdr-core-api.md`, `shared/design/office-screen.md`, `shared/design/employee-chat.md`, `shared/design/employee-management.md`, `shared/design/report.md`, `shared/design/tool-connections.md`, `shared/design/local-models.md`, `shared/design/approval-inbox.md`, `shared/design/first-run.md`, `shared/design/floors.md`, `shared/design/meeting.md` |
 | 구현 계획 | `shared/plans/01-floors-and-chat.md` |
-| 이슈 | `shared/issues/sh-not-on-path.md`, `shared/issues/trial-trusted-hooks.md` |
+| 이슈 | `shared/issues/sh-not-on-path.md`, `shared/issues/trial-trusted-hooks.md`, `shared/issues/terminal-lines-shifted.md` |
 
 ## 결과
 
