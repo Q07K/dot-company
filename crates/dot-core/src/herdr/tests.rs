@@ -227,3 +227,27 @@ async fn reads_status_from_snapshot() {
     ];
     assert_eq!(got, want);
 }
+
+#[tokio::test]
+async fn line_connects_again_after_loss() {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let pipe = format!(r"\\.\pipe\dot-test-{}", uuid::Uuid::new_v4());
+    let line = Line::new(pipe.clone());
+    assert!(line.get().await.is_err());
+    for _ in 0..2 {
+        let mut io = ServerOptions::new().create(&pipe).unwrap();
+        let l = line.clone();
+        let call = tokio::spawn(async move { l.get().await });
+        io.connect().await.unwrap();
+        while io.read_u8().await.unwrap() != b'\n' {}
+        io.write_all(b"{\"id\":1,\"result\":{}}\n").await.unwrap();
+        let herdr = call.await.unwrap().unwrap();
+        // 이어져 있는 동안에는 같은 연결을 씀
+        let again = line.get().await.unwrap();
+        assert!(Arc::ptr_eq(&herdr.inner, &again.inner));
+        drop(io);
+        while !herdr.is_lost() {
+            tokio::task::yield_now().await;
+        }
+    }
+}

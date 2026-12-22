@@ -326,6 +326,10 @@ impl Herdr {
         Ok(Herdr { inner })
     }
 
+    pub fn is_lost(&self) -> bool {
+        self.inner.state().lost
+    }
+
     async fn call(
         &self,
         method: &str,
@@ -406,6 +410,35 @@ impl Herdr {
             channel,
         };
         Ok(Attached { output, input })
+    }
+}
+
+/// 세션 하나로 가는 줄. core가 다시 켜지면 다음 요청 때 새로 이음.
+#[derive(Clone)]
+pub struct Line {
+    pipe: String,
+    now: Arc<tokio::sync::Mutex<Option<Herdr>>>,
+}
+
+impl Line {
+    pub fn new(pipe: String) -> Self {
+        Self {
+            pipe,
+            now: Arc::default(),
+        }
+    }
+
+    pub async fn get(&self) -> Result<Herdr, HerdrError> {
+        let mut now = self.now.lock().await;
+        if let Some(h) = now.as_ref().filter(|h| !h.is_lost()) {
+            return Ok(h.clone());
+        }
+        let connecting = async { Herdr::connect(open_pipe(&self.pipe).await?).await };
+        let h = tokio::time::timeout(CALL_LIMIT, connecting)
+            .await
+            .map_err(|_| HerdrError::Timeout)??;
+        *now = Some(h.clone());
+        Ok(h)
     }
 }
 

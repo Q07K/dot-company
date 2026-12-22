@@ -6,7 +6,7 @@ use crate::{
     chat::{Answered, Chat, Entry, Item},
     claude::{Change, Hook, launch_argv, write_hook_files},
     employee::{Employee, EmployeeId},
-    herdr::{Attached, CoreEvent, Herdr, HerdrError, Run, Sent, Status, Terminal},
+    herdr::{Attached, CoreEvent, HerdrError, Line, Run, Sent, Status, Terminal},
     hooks::{Answer, AskId, HookServer, Incoming, Tokens},
     store::{CompanyFile, Store, StoreError},
 };
@@ -135,6 +135,15 @@ pub struct View {
     pub save_error: Option<String>,
 }
 
+/// 들어가지 않은 층에서 보이는 것.
+#[derive(Debug, Clone, Default)]
+pub struct Counts {
+    pub name: String,
+    pub waiting: usize,
+    pub working: usize,
+    pub staff: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     #[error("폴더를 찾을 수 없어요")]
@@ -163,24 +172,24 @@ pub trait Core: Send + Sync {
 }
 
 #[async_trait::async_trait]
-impl Core for Herdr {
+impl Core for Line {
     async fn run(&self, run: Run) -> Result<String, HerdrError> {
-        Herdr::run(self, run).await
+        self.get().await?.run(run).await
     }
     async fn send(&self, name: &str, text: &str) -> Result<Sent, HerdrError> {
-        Herdr::send(self, name, text).await
+        self.get().await?.send(name, text).await
     }
     async fn read(&self, name: &str) -> Result<String, HerdrError> {
-        Herdr::read(self, name).await
+        self.get().await?.read(name).await
     }
     async fn kill(&self, name: &str) -> Result<(), HerdrError> {
-        Herdr::kill(self, name).await
+        self.get().await?.kill(name).await
     }
     async fn remove(&self, name: &str) -> Result<(), HerdrError> {
-        Herdr::remove(self, name).await
+        self.get().await?.remove(name).await
     }
     async fn attach(&self, name: &str, cols: u16, rows: u16) -> Result<Attached, HerdrError> {
-        Herdr::attach(self, name, cols, rows).await
+        self.get().await?.attach(name, cols, rows).await
     }
 }
 
@@ -544,7 +553,10 @@ impl Company {
         self.seats.values().any(|s| {
             matches!(
                 s.presence(self.state),
-                Presence::Starting | Presence::Working { .. } | Presence::Waiting
+                Presence::Starting
+                    | Presence::Working { .. }
+                    | Presence::Waiting
+                    | Presence::Unknown
             ) || s.sending.is_some()
         })
     }
@@ -928,20 +940,19 @@ impl Company {
         }
     }
 
-    /// 건물 목록에 쓰는 수: (이름, 나를 기다림, 일하는 중, 직원).
-    pub fn counts(&self) -> (String, usize, usize, usize) {
+    pub fn counts(&self) -> Counts {
         let all: Vec<_> = self
             .seats
             .values()
             .map(|s| s.presence(self.state))
             .collect();
         let working = |p: &&Presence| matches!(p, Presence::Working { .. });
-        (
-            self.file.name.clone(),
-            all.iter().filter(|p| is_waiting(p)).count(),
-            all.iter().filter(working).count(),
-            all.len(),
-        )
+        Counts {
+            name: self.file.name.clone(),
+            waiting: all.iter().filter(|p| is_waiting(p)).count(),
+            working: all.iter().filter(working).count(),
+            staff: all.len(),
+        }
     }
 
     /// 도구 화면에 붙음. 기다리는 동안 회사를 붙잡지 않게 따로 돌릴 수 있는 것을 돌려줌.
