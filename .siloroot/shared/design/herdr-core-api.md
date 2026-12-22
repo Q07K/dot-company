@@ -60,15 +60,18 @@ GUI가 herdr-core에 붙을 때 쓸 API를 정리함. `shared/design/herdr-analy
 
 - 터미널 이름은 영문 소문자, 숫자, `-`, `_`, `.`만 되고 32자까지
 - "민트", "보리" 같은 한글 이름은 못 씀
-- 한글 이름은 라벨이나 GUI 쪽 저장소에 둬야 함. 라벨에 한글이 되는지는 실행해서 확인 필요
+- 한글 이름은 라벨이나 GUI 쪽 저장소에 둬야 함. 라벨에는 한글이 됨
 
 ## 실행해서 확인할 것
 
-- [ ] Windows named pipe로 Rust에서 연결
-- [ ] 라벨 값에 한글 저장
-- [ ] Claude Code와 Codex의 상태가 바뀔 때 이벤트가 오는지
-- [ ] 결재 요청에 메시지(`msg`)가 실제로 담기는지
-- [ ] win32 입력 방식으로 한글과 조합 키가 들어가는지
+- [x] Windows named pipe로 Rust에서 연결: tokio named pipe로 됨. 파이프 이름은 `\\.\pipe\herdr-core-<사용자>-<세션>.sock`
+- [x] 라벨 값에 한글 저장: 됨
+- [x] Claude Code 상태 이벤트: `idle`, `working`, `done`, `blocked`가 바뀌는 즉시 옴. 일하는 동안 `msg`에 지금 하는 일이 담김(예: `Reading README.md`)
+- [x] Codex 상태 이벤트: `idle`, `working`, `error`가 옴. 결재 요청은 아직 못 봄. 자세한 것은 `shared/design/tool-connections.md`
+- [x] 결재 요청 메시지: `kind: permission`과 `msg: approve Update: <파일>`이 담김. 이때 `terminal.send`는 거절됨(`kind: blocked`)
+- [x] win32 입력 방식으로 한글 전달: 됨. 일반 UTF-8로 보내도 똑같이 들어감
+- [x] 한글 입력기로 직접 칠 때: 사용자가 친 세 문장이 모두 정확함. 겹받침, 영문과 숫자 섞기 포함
+- [ ] 조합 키(Ctrl, Alt)
 
 ## 출처
 

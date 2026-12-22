@@ -2,7 +2,7 @@
 type: idea
 status: 진행 중
 created: 2026-12-22
-related: [shared/design/company-mapping.md, shared/requirements/first-version.md]
+related: [shared/design/company-mapping.md, shared/requirements/first-version.md, shared/design/report.md, shared/design/meeting.md, shared/design/employee-management.md, shared/decisions/office-layout.md]
 tags: [컨셉]
 ---
 
@@ -37,8 +37,11 @@ AI 에이전트를 픽셀 그래픽 회사의 직원으로 보여 주는 herdr G
 | 컨셉 | 픽셀 그래픽 회사 | 사용자 | 2026-12-22 |
 | 이름 | `dot-company` | 사용자 | 2026-12-22 |
 | 공개 | 오픈소스, GitHub | 사용자 | 2026-12-22 |
+| 중심 | 직원들이 일하는 사무실. 일하는 동안 계속 보임 | 사용자 | 2026-12-22 |
+| 사무실 화면 | 회사 전체가 한눈에 보이는 도면. 한 공간으로 트고 낮은 칸막이로 구역을 나눔. `shared/decisions/office-layout.md` | 사용자 | 2026-12-22 |
+| 보고 | 직원이 나에게 와서 정돈된 내용으로 보고함: `shared/design/report.md` | 사용자 | 2026-12-22 |
+| 회의실 | 작은 방. 직원끼리 이야기해 방향을 정하고 내가 의견을 더함: `shared/design/meeting.md` | 사용자 | 2026-12-22 |
 
 ## 아직 제안인 것
 
-- 사장으로 운영한다는 방향
 - 라이선스 Apache 2.0

@@ -1,0 +1,26 @@
+[package]
+name = "dot-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "dot-company"
+path = "src/main.rs"
+
+[dependencies]
+alacritty_terminal = "=0.26.0"
+directories = "6"
+dot-core = { path = "../dot-core" }
+eframe = "=0.38.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rfd = "0.17"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+egui_kittest = { version = "=0.38.1", features = ["wgpu"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { workspace = true, features = ["io-util", "time"] }
+uuid.workspace = true
