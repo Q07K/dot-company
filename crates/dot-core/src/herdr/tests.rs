@@ -251,3 +251,32 @@ async fn line_connects_again_after_loss() {
         }
     }
 }
+
+#[test]
+fn outer_claude_session_is_not_passed_on() {
+    let left = |names: &[&str]| -> Vec<String> {
+        let names = names.iter().map(|n| n.to_string());
+        let dropped = outer_claude(names.clone());
+        names.filter(|n| !dropped.contains(n)).collect()
+    };
+    // Claude Code 안에서 앱을 켰을 때
+    let inside = [
+        "PATH",
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_PID",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "ANTHROPIC_API_KEY",
+    ];
+    let kept = [
+        "PATH",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "ANTHROPIC_API_KEY",
+    ];
+    assert_eq!(left(&inside), kept);
+    // 밖에서 켰으면 사용자가 정한 것이라 그대로 둠
+    let outside = ["PATH", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"];
+    assert_eq!(left(&outside), outside);
+}
