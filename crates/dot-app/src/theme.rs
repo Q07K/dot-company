@@ -7,7 +7,9 @@ use eframe::egui::{
     self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
     Galley, Id, Margin, Popup, PopupCloseBehavior, Rect, Response, RichText, Role, ScrollArea,
     Sense, Stroke, StrokeKind, Style, TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo,
-    WidgetText, style::ScrollStyle, vec2,
+    WidgetText,
+    style::{ScrollStyle, StyleModifier},
+    vec2,
 };
 use std::{cell::RefCell, sync::Arc};
 
@@ -291,6 +293,8 @@ pub fn pick(ui: &mut Ui, name: &str, now: &str, wide: f32, list: impl FnOnce(&mu
     Popup::menu(&r)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .frame(edge)
+        // 차림표의 모양을 쓰면 스크롤 막대의 색이 달라짐
+        .style(StyleModifier::default())
         .gap(2.0)
         .show(|ui| {
             ui.set_width(wide - LINE * 2.0);

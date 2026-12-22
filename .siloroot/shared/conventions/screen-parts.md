@@ -29,6 +29,7 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 | 종이 칸 | `theme::sheet` |
 | 작은 칸 | `theme::boxed` |
 | 버튼 | `theme::button`. 초록은 앞으로 가는 일, 빨강은 결재와 보내기, 나머지는 밝은 색 |
+| 여럿 가운데 하나 고르기 | `theme::pick`과 `theme::item`. 목록이 위에 겹쳐 뜸. 고를 것이 적고 늘 같으면 버튼을 늘어놓음 |
 | 고르는 칸 | `theme::check`. egui의 `checkbox`는 고르지 않아도 까맣게 보여 쓰지 않음 |
 | 상태 꼬리표 | `theme::badge`. 빨강은 나를 기다리는 것과 막힌 것만 |
 | 정해진 자리의 큰 버튼 | `theme::large_button`. 마우스로만 눌림 |

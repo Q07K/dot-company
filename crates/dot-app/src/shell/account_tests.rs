@@ -58,6 +58,9 @@ pub(super) fn accounts() -> Arc<Accounts> {
             &["low", "medium", "high", "max"],
         ),
         ("claude-haiku-4-5", "Haiku 4.5", &[]),
+        ("claude-sonnet-5", "Sonnet 5", &EFFORTS),
+        ("claude-opus-5", "Opus 5", &EFFORTS),
+        ("claude-fable-5", "Fable 5", &EFFORTS),
     ]);
     let codex = models(&[
         ("gpt-6.3-astra", "GPT-6.3-Astra", &["low", "high", "ultra"]),

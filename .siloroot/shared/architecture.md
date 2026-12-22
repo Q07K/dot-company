@@ -16,6 +16,7 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 | `crates/dot-core` | 화면이 없는 부분. 혼자 시험할 수 있음 |
 | `building.rs` | 건물. 층을 열고 닫음. 층마다 herdr 세션, 훅 서버, 폴더가 따로임. 도구실은 건물 전체가 같이 씀 |
 | `tools.rs` | 도구와 모델 목록, 실행 방법, 연결 확인 |
+| `account.rs` | 도구가 알려 주는 모델 목록과 사용 한도. 파일에 저장하지 않음 |
 | `company.rs` | 회사 하나. 직원의 출근, 말, 결재, 상태. 다른 층을 모름 |
 | `herdr.rs`, `wire.rs` | herdr-core와 통신 |
 | `claude.rs` | Claude Code 실행 인자, 훅 설정 파일, 훅 내용 읽기 |
@@ -38,6 +39,7 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 | `report_view.rs` | 업무 보고서: 결재함의 보고 서류, 채팅의 카드 |
 | `room_view.rs` | 회의실: 소집, 회의, 검토 보고서 |
 | `tools_view.rs` | 도구실: 도구, 모델, 앱 안 터미널. 채용할 때 도구 고르기 |
+| `account_view.rs` | 모델과 사고 수준 고르는 칸, 사용 한도 |
 | `themes_view.rs` | 테마 관리: 고르기, 고치기, 새로 만들기 |
 | `tool_screen.rs`, `keys.rs` | 도구 화면 그리기, 키 입력 보내기 |
 
@@ -47,7 +49,8 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 - 답 받기: Claude Code → 훅 서버 → `Company` → 채팅 → 화면
 - Codex의 답 받기: Codex → `dot-company --tell` → 훅 서버. 그 뒤는 같음
 - 출근: `Tools::launch`가 도구마다 실행 인자와 환경 변수를 만듦 → herdr-core의 `terminal.run`
-- 직원 고치기: 인사팀 → `Company`가 명부에 저장 → 다음 출근 때 역할 파일과 실행 인자에 들어감. 도구나 모델은 퇴근한 뒤에 바뀜
+- 직원 고치기: 인사팀 → `Company`가 명부에 저장 → 다음 출근 때 역할 파일과 실행 인자에 들어감. 도구, 모델, 사고 수준은 퇴근한 뒤에 바뀜
+- 모델 목록과 사용 한도: `Building`이 도구를 창 없이 켜서 물음(`Probe::talk`) → 답을 `Account`에 둠 → 도구실과 채용 칸
 - 해고: 출근해 있으면 퇴근 → 터미널이 끝난 것을 확인 → 명부에서 뺌
 - 도구실의 터미널: 층과 상관없는 herdr 세션 `dot-tools`에서 엶. 닫으면 세션도 끔
 - 결재: 훅이 답을 기다림 → 결재 요청 칸 → 사람이 누름 → 훅의 답으로 돌려줌. 답이 없으면 Claude Code가 계속 기다림
@@ -69,6 +72,7 @@ related: [shared/design/employee-management.md, shared/design/floors.md, shared/
 ## 고칠 때
 
 - 도구를 더할 때: `tools.rs`의 `launch`와 `check`, `shared/design/tool-connections.md`
+- 도구의 버전이 오를 때: 한도와 모델 목록을 읽는 칸이 그대로인지 도구실에서 확인. `account.rs`, `shared/design/tool-connections.md`
 - 로컬 모델의 환경 변수: 로그인 토큰이 새지 않는지 가짜 서버로 다시 확인. `shared/design/local-models.md`
 - 훅 종류나 내용: `claude.rs`, `chat.rs`, `shared/design/employee-chat.md`. Claude Code와 Codex가 같은 이름의 훅을 다르게 쓸 수 있음. 명령이 실패했을 때가 그러함
 - 보고 양식: `report.rs`의 `FORM`과 읽는 곳을 함께 고침. 채팅 기록을 다시 읽으므로 옛 양식의 글도 읽혀야 함. `shared/design/report.md`
