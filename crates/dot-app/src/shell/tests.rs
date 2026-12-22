@@ -77,26 +77,28 @@ fn like_window(ctx: &eframe::egui::Context) {
     ctx.all_styles_mut(|s| s.visuals.panel_fill = eframe::egui::Color32::TRANSPARENT);
 }
 
-/// 화면 한가운데의 바탕색.
-fn middle<T>(h: &Harness<'static, T>) -> Option<eframe::egui::Color32> {
-    let at = h.ctx.content_rect().center();
-    let mut shapes = h.output().shapes.iter().filter_map(|s| match &s.shape {
-        eframe::egui::Shape::Rect(r) if r.rect.contains(at) && r.fill.is_opaque() => Some(r.fill),
-        _ => None,
-    });
-    shapes.next_back()
+/// 그림과 상관없이 화면 구석까지 불투명한 바탕이 있는지.
+fn covered<T>(h: &Harness<'static, T>) -> bool {
+    // 시험 도구가 두는 바깥 여백은 뺌
+    let area = h.ctx.content_rect().shrink(10.0);
+    h.output().shapes.iter().any(|s| match &s.shape {
+        eframe::egui::Shape::Rect(r) => {
+            r.brush.is_none() && r.fill.is_opaque() && r.rect.contains_rect(area)
+        }
+        _ => false,
+    })
 }
 
 #[test]
 fn empty_screens_have_a_background() {
     for (name, view) in empty_views() {
-        assert!(middle(&show(view)).is_some(), "{name}");
+        assert!(covered(&show(view)), "{name}");
     }
     let mut h = Harness::builder()
         .with_context_setup(like_window)
         .build_ui(|ui| notice(ui, "건물 문을 여는 중이에요"));
     h.run_steps(2);
-    assert!(middle(&h).is_some());
+    assert!(covered(&h));
 }
 
 struct S {
@@ -217,6 +219,52 @@ fn first_company_can_be_opened_without_a_dialog() {
         folder: r"D:\work\dotori".into(),
     };
     assert_eq!(h.state().done, [order]);
+}
+
+#[test]
+fn no_dialog_after_the_first_company_moves_in() {
+    let mut h = show(empty_views().remove(0).1);
+    for name in ["일할 폴더", "회사 이름"] {
+        h.get_by_role_and_label(Role::TextInput, name).focus();
+        h.run_steps(2);
+        h.event(Event::Text("도토리".into()));
+        h.run_steps(2);
+    }
+    h.get_by_label("들이기").click();
+    h.run_steps(2);
+    assert_eq!(h.state().done.len(), 1);
+    h.state_mut().view = empty_views().remove(2).1;
+    h.run_steps(3);
+    h.get_by_label("문을 여는 중이에요");
+    assert!(h.query_by_label("그만두기").is_none());
+}
+
+#[test]
+fn no_dialog_after_the_first_hire() {
+    let mut h = show(empty_views().remove(1).1);
+    h.get_by_label("채용하고 출근").click();
+    h.run_steps(2);
+    let mut first = desk(&[]);
+    first.employee.id = EmployeeId::new("staff-1").unwrap();
+    h.state_mut().view = building(1, first);
+    h.run_steps(3);
+    h.get_by_role(Role::MultilineTextInput);
+    assert!(h.query_by_label("그만두기").is_none());
+}
+
+#[test]
+fn chat_can_be_made_larger_and_smaller() {
+    let mut h = show(building(1, desk(&[])));
+    h.set_size([1280.0, 800.0].into());
+    h.run_steps(3);
+    let wide = |h: &Harness<'static, S>| h.get_by_role(Role::MultilineTextInput).rect().width();
+    let small = wide(&h);
+    h.get_by_label("크게 보기").click();
+    h.run_steps(3);
+    assert!(wide(&h) > small + 200.0);
+    h.get_by_label("작게 보기").click();
+    h.run_steps(3);
+    assert_eq!(wide(&h), small);
 }
 
 #[test]

@@ -26,3 +26,4 @@ tags: [egui]
 
 - 시험: `empty_screens_have_a_background`
 - `shell` 시험은 시험 도구가 칠하는 바탕을 투명하게 해 진짜 창과 같게 함(`like_window`)
+- 이 시험은 화면 구석까지 덮는 불투명한 칠이 있는지 봄. 가운데가 그림이어도 통과하지 않음

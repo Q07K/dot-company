@@ -26,6 +26,8 @@ pub enum ChatAction {
     Answer(AskId, Answer),
     OpenScreen,
     CloseScreen,
+    /// 크게 보기와 작게 보기를 바꿈.
+    Resize,
     /// 채팅을 닫고 사무실로 돌아감.
     Leave,
     ClockIn,
@@ -76,6 +78,7 @@ pub fn chat(
     ui: &mut Ui,
     desk: &Desk,
     look: usize,
+    large: bool,
     talk: &mut Talk,
     screen: Option<&mut ToolScreen>,
 ) -> ChatAction {
@@ -88,7 +91,7 @@ pub fn chat(
     let head = Panel::top("chat header")
         .show_separator_line(false)
         .frame(bar.fill(PAPER))
-        .show(ui, |ui| header(ui, desk, talk, &mut action));
+        .show(ui, |ui| header(ui, desk, large, talk, &mut action));
     let foot = Panel::bottom("chat input")
         .show_separator_line(false)
         .frame(bar.fill(SHADE))
@@ -132,7 +135,7 @@ pub fn presence(p: &Presence) -> (&'static str, eframe::egui::Color32) {
     }
 }
 
-fn header(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
+fn header(ui: &mut Ui, desk: &Desk, large: bool, talk: &mut Talk, action: &mut ChatAction) {
     let losing = matches!(
         desk.presence,
         Presence::Starting | Presence::Working { .. } | Presence::Waiting
@@ -151,6 +154,14 @@ fn header(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if theme::button(ui, "사무실로", CARD).clicked() {
                 *action = ChatAction::Leave;
+            }
+            let word = if large {
+                "작게 보기"
+            } else {
+                "크게 보기"
+            };
+            if theme::button(ui, word, CARD).clicked() {
+                *action = ChatAction::Resize;
             }
             if desk.presence == Presence::Out || desk.failed.is_some() {
                 return;

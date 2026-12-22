@@ -75,6 +75,11 @@ pub struct Shell {
     /// 층마다 채팅을 열어 둔 직원. 없으면 사무실만 보임.
     pub(crate) chosen: HashMap<FloorId, EmployeeId>,
     office: Office,
+    /// 채팅을 크게 보는 중.
+    large: bool,
+    /// 회사가 하나도 없을 때 오른쪽 칸에 쓰던 것. 버튼으로 여는 창과 섞지 않음.
+    first_company: MoveIn,
+    first_hire: Option<HireForm>,
     move_in: Option<MoveIn>,
     pub(crate) hire: Option<HireForm>,
     edit: Option<EditCompany>,
@@ -205,13 +210,14 @@ impl Shell {
         let chosen = self.desk(floor, view);
         let look = chosen.and_then(|c| view.desks.iter().position(|d| std::ptr::eq(d, c)));
         if let (Some(desk), Some(look)) = (chosen, look) {
-            side(ui, CHAT, theme::line(), |ui| {
+            let wide = if self.large { f32::INFINITY } else { CHAT };
+            side(ui, wide, theme::line(), |ui| {
                 self.talk(ui, floor, desk, look, out)
             });
         } else if view.desks.is_empty() {
             let new = || HireForm::new(floor, &[]);
             let mut form = self
-                .hire
+                .first_hire
                 .take()
                 .filter(|h| h.floor == *floor)
                 .unwrap_or_else(new);
@@ -225,7 +231,7 @@ impl Shell {
                     }
                 });
             });
-            self.hire = Some(form);
+            self.first_hire = Some(form);
         } else {
             side(ui, LIST, Stroke::NONE, |ui| {
                 theme::sheet(ui, |ui| self.list(ui, v, floor, view));
@@ -257,6 +263,7 @@ impl Shell {
         look: usize,
         out: &mut Vec<BuildingOrder>,
     ) {
+        let large = self.large;
         let id = desk.employee.id.clone();
         let who = (floor.clone(), id.clone());
         let screen = self
@@ -267,11 +274,15 @@ impl Shell {
         let talk = self.talks.entry(who).or_default();
         let action = ui
             .push_id((floor.as_str(), id.as_str()), |ui| {
-                chat(ui, desk, look, talk, screen)
+                chat(ui, desk, look, large, talk, screen)
             })
             .inner;
         let order = match action {
             ChatAction::None => return,
+            ChatAction::Resize => {
+                self.large = !large;
+                return;
+            }
             ChatAction::Leave => {
                 self.chosen.remove(floor);
                 return;
@@ -357,7 +368,7 @@ impl Shell {
     fn nobody(&mut self, ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
         let at = v.floors.iter().find(|f| Some(&f.floor.id) == v.at.as_ref());
         let Some(f) = at else {
-            let mut form = self.move_in.take().unwrap_or_default();
+            let mut form = std::mem::take(&mut self.first_company);
             side(ui, WELCOME, Stroke::NONE, |ui| {
                 theme::sheet(ui, |ui| {
                     ui.label(theme::title("회사 문을 열어요"));
@@ -369,7 +380,7 @@ impl Shell {
                     }
                 });
             });
-            self.move_in = Some(form);
+            self.first_company = form;
             let sign = Sign {
                 me: Some("어떤 회사를 들일까요?"),
                 ..Sign::default()
