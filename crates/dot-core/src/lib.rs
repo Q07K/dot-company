@@ -5,4 +5,5 @@ pub mod claude;
 pub mod employee;
 pub mod herdr;
 pub mod hooks;
+pub mod store;
 pub mod wire;

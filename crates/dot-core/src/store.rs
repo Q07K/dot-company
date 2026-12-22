@@ -1,0 +1,135 @@
+//! 한 층의 파일: `company.json`, `chats/<id>.jsonl`, `hooks/<id>/`.
+
+use crate::{
+    chat::Entry,
+    employee::{Employee, EmployeeId},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    fs, io,
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+const VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanyFile {
+    pub version: u32,
+    pub hook_port: Option<u16>,
+    pub name: String,
+    pub folder: PathBuf,
+    /// 이 회사 직원 모두에게 알릴 것.
+    pub notes: String,
+    pub employees: Vec<Employee>,
+}
+
+impl Default for CompanyFile {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            hook_port: None,
+            name: String::new(),
+            folder: PathBuf::new(),
+            notes: String::new(),
+            employees: vec![],
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// 읽을 수 없는 파일은 덮어쓰지 않고 그대로 둠.
+    #[error("{} 파일을 읽을 수 없어요", path.display())]
+    Broken { path: PathBuf },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn open(dir: PathBuf) -> io::Result<Store> {
+        fs::create_dir_all(dir.join("chats"))?;
+        Ok(Store { dir })
+    }
+
+    pub fn load(&self) -> Result<CompanyFile, StoreError> {
+        let path = self.dir.join("company.json");
+        let c: CompanyFile = load_json(&path)?.unwrap_or_default();
+        if c.version != VERSION {
+            return Err(StoreError::Broken { path });
+        }
+        Ok(c)
+    }
+
+    pub fn save(&self, c: &CompanyFile) -> io::Result<()> {
+        save_json(&self.dir.join("company.json"), c)
+    }
+
+    pub fn append(&self, id: &EmployeeId, e: &Entry) -> io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(self.chat_path(id))?;
+        let mut line = serde_json::to_vec(e)?;
+        line.push(b'\n');
+        // 쓰다 만 줄이 있으면 새 줄과 붙지 않게 끊음
+        if f.metadata()?.len() > 0 {
+            let mut last = [0];
+            f.seek(SeekFrom::End(-1))?;
+            f.read_exact(&mut last)?;
+            if last != *b"\n" {
+                line.insert(0, b'\n');
+            }
+        }
+        f.write_all(&line)
+    }
+
+    /// 읽을 수 없는 줄은 건너뜀.
+    pub fn entries(&self, id: &EmployeeId) -> io::Result<Vec<Entry>> {
+        let bytes = match fs::read(self.chat_path(id)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            r => r?,
+        };
+        Ok(bytes
+            .split(|&b| b == b'\n')
+            .filter_map(|l| serde_json::from_slice(l).ok())
+            .collect())
+    }
+
+    pub fn hook_dir(&self, id: &EmployeeId) -> PathBuf {
+        self.dir.join("hooks").join(id.as_str())
+    }
+
+    fn chat_path(&self, id: &EmployeeId) -> PathBuf {
+        self.dir.join("chats").join(format!("{id}.jsonl"))
+    }
+}
+
+/// 파일이 없으면 None.
+pub(crate) fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
+    let bytes = match fs::read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        r => r?,
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| StoreError::Broken { path: path.into() })
+}
+
+/// 쓰다가 꺼져도 옛 파일이 남게, 다른 이름으로 쓰고 바꿈.
+pub(crate) fn save_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
+    let temp = path.with_extension("json.new");
+    let mut f = fs::File::create(&temp)?;
+    f.write_all(&serde_json::to_vec_pretty(v)?)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(temp, path)
+}
+
+#[cfg(test)]
+mod tests;
