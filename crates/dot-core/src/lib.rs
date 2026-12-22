@@ -1,4 +1,4 @@
 //! 화면이 없는 Dot Company의 알맹이: herdr-core 연결, 훅, 채팅, 층마다 다른 회사.
 
-
+pub mod herdr;
 pub mod wire;
