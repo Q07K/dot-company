@@ -68,6 +68,8 @@ struct Paint {
     name: String,
     /// 저장해 달라고 한 색. 돌아올 때까지 다시 보내지 않음.
     sent: Option<Rgb>,
+    /// 저장해 달라고 한 이름.
+    named: Option<String>,
 }
 
 impl Default for Paint {
@@ -79,6 +81,7 @@ impl Default for Paint {
             code: String::new(),
             name: String::new(),
             sent: None,
+            named: None,
         }
     }
 }
@@ -407,7 +410,7 @@ fn edit(
         let (h, s, v) = themes::hsv(c);
         (p.hsv, p.code) = ([h / 360.0, s, v], themes::hex(c));
         p.name = now.name.clone();
-        p.sent = None;
+        (p.sent, p.named) = (None, None);
         p.loaded = Some((now.clone(), p.spot));
     }
     ui.horizontal(|ui| {
@@ -417,8 +420,10 @@ fn edit(
         let field = ui.add(name);
         field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "테마 이름"));
         let name = p.name.trim();
-        if field.lost_focus() && !name.is_empty() && name != now.name {
+        let asked = p.named.as_deref() == Some(name);
+        if field.lost_focus() && !name.is_empty() && name != now.name && !asked {
             let o = ThemeOrder::Rename(now.id.clone(), name.into());
+            p.named = Some(name.into());
             out.push(BuildingOrder::Theme(o));
         }
         right(ui, |ui| tools(ui, v, now, out));
