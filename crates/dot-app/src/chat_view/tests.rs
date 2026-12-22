@@ -202,6 +202,7 @@ fn answered_card_has_no_buttons() {
     h.get_by_label("도구 화면에서 답했어요");
     assert!(h.query_by_label("허용").is_none());
     assert!(h.query_by_label("거절").is_none());
+    assert!(h.query_by_label("결재 요청").is_none());
 }
 
 #[test]

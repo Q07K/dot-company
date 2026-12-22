@@ -2,21 +2,47 @@
 type: architecture
 status: 사용 중
 created: 2026-12-22
+related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design/herdr-core-api.md]
 ---
 
 # 시스템 개요
 
-지금 이 프로젝트가 어떤 부품으로 되어 있고 서로 어떻게 이어지나를 한 장으로 둔다. 구조가 바뀌면 이 문서도 같이 고친다. 작은 프로젝트라 README로 충분하면 비워 둬도 된다.
+구조가 바뀌면 이 문서도 같이 고침.
 
 ## 부품
 
 | 부품 | 하는 일 |
 | --- | --- |
+| `crates/dot-core` | 화면이 없는 부분. 혼자 시험할 수 있음 |
+| `building.rs` | 건물. 층을 열고 닫음. 층마다 herdr 세션, 훅 서버, 폴더가 따로임 |
+| `company.rs` | 회사 하나. 직원의 출근, 말, 결재, 상태. 다른 층을 모름 |
+| `herdr.rs`, `wire.rs` | herdr-core와 통신 |
+| `claude.rs` | Claude Code 실행 인자, 훅 설정 파일, 훅 내용 읽기 |
+| `hooks.rs` | 훅을 받는 서버. `127.0.0.1`에만 열고 직원마다 열쇠가 다름 |
+| `chat.rs` | 훅을 채팅 항목으로 바꿈 |
+| `store.rs` | 회사와 채팅을 파일로 저장 |
+| `crates/dot-app` | 화면 |
+| `worker.rs` | 건물을 다른 스레드에서 돌리고 바뀐 모습만 화면에 넘김 |
+| `shell.rs` | 왼쪽 층과 직원 목록, 대화 상자 |
+| `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
+| `tool_screen.rs`, `keys.rs` | 도구 화면 그리기, 키 입력 보내기 |
 
 ## 흐름
 
-- 흐름 이름: 이것 → 저것
+- 말 보내기: 채팅 → `Building` → `Company` → herdr-core의 `terminal.send` → Claude Code
+- 답 받기: Claude Code → 훅 서버 → `Company` → 채팅 → 화면
+- 결재: 훅이 답을 기다림 → 결재 요청 칸 → 사람이 누름 → 훅의 답으로 돌려줌. 답이 없으면 Claude Code가 계속 기다림
+- 상태: Claude Code → herdr-core 이벤트 → 직원 상태
+- 도구 화면: herdr-core의 `terminal.attach` → 화면. 보고 있는 직원만 붙음
+
+## 저장하는 곳
+
+- `%LOCALAPPDATA%\dot-company\data`. 환경 변수 `DOT_COMPANY_DIR`로 바꿀 수 있음
+- 같은 폴더로 앱을 두 번 켤 수 없음
 
 ## 고칠 때
 
-- 무엇을 바꾸면: 함께 볼 곳
+- 훅 종류나 내용: `claude.rs`, `chat.rs`, `shared/design/employee-chat.md`
+- herdr-core 판올림: `herdr.rs`, `shared/design/herdr-core-api.md`
+- 결재 버튼: 사람이 누르지 않은 허용이 나가지 않는지 `chat_view/tests.rs`로 확인
+- 화면: `shots` 시험이 그림 파일을 만듦. 눈으로 확인

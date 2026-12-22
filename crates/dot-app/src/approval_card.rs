@@ -16,7 +16,7 @@ pub fn approval_card(ui: &mut Ui, id: AskId, ask: &Ask, reason: &mut String) -> 
     let mut answer = None;
     theme::boxed(CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        body(ui, id, ask);
+        body(ui, id, ask, true);
         ui.separator();
         let ready = settled(ui, id);
         ui.horizontal(|ui| {
@@ -63,7 +63,7 @@ fn settled(ui: &Ui, id: AskId) -> bool {
 }
 
 /// 이미 답한 결재에도 같은 내용을 보임.
-pub fn body(ui: &mut Ui, id: AskId, ask: &Ask) {
+pub fn body(ui: &mut Ui, id: AskId, ask: &Ask, waiting: bool) {
     let title = match &ask.change {
         Change::Edit { .. } => "파일을 고쳐도 될까요?".into(),
         Change::Write { .. } => "파일을 이 내용으로 써도 될까요?".into(),
@@ -73,7 +73,9 @@ pub fn body(ui: &mut Ui, id: AskId, ask: &Ask) {
         }
     };
     ui.horizontal_wrapped(|ui| {
-        theme::badge(ui, "결재 요청", RED);
+        if waiting {
+            theme::badge(ui, "결재 요청", RED);
+        }
         ui.label(title);
     });
     match &ask.change {

@@ -1,6 +1,6 @@
 ---
 type: plan
-status: 제안
+status: 진행 중
 created: 2026-12-22
 related: [shared/requirements/first-version.md, shared/design/floors.md, shared/decisions/floors-as-companies.md, shared/design/employee-chat.md, shared/design/employee-management.md, shared/design/herdr-core-api.md, shared/decisions/chat-first.md, shared/decisions/runtime-herdr-core.md, shared/decisions/rust-egui.md]
 tags: [채팅, herdr, egui]

@@ -232,7 +232,7 @@ fn one(ui: &mut Ui, item: &Item, now: bool, talk: &mut Talk, action: &mut ChatAc
             };
             theme::boxed(CARD).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                approval_card::body(ui, *id, ask);
+                approval_card::body(ui, *id, ask, false);
                 ui.add(Label::new(small(text).color(color)).wrap());
             });
         }
