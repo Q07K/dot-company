@@ -168,6 +168,10 @@ pub(super) fn account_screens() -> Vec<(&'static str, H)> {
             claude(|a| (a.limits, a.seen) = (Limits::NoPlan, None)),
         ),
         ("limits-login", claude(|a| a.by_login = true)),
+        (
+            "limits-many",
+            claude(|a| a.seen.as_mut().unwrap().0.extend_from_within(..)),
+        ),
         ("limits-asking", tool_room(|all| all.clear())),
     ]
 }
@@ -363,6 +367,23 @@ fn old_limits_are_asked_again_when_the_tool_room_is_open() {
     assert!(!h.state().done.is_empty() && h.state().done.iter().all(asks));
 }
 
+#[test]
+fn passed_window_is_asked_again_soon_unless_asking_just_failed() {
+    let past = |a: &mut Account| {
+        let all = &mut a.seen.as_mut().unwrap().0;
+        all[0].resets = Some(now() - 5);
+        if let Limits::Known(known) = &mut a.limits {
+            *known = all.clone();
+        }
+    };
+    assert_ne!(claude(past).state().done, []);
+    let h = claude(|a| {
+        failed(a);
+        past(a);
+    });
+    assert_eq!(h.state().done, []);
+}
+
 /// 답이 오기 전과 뒤에, 다른 도구를 골라도 아래 칸의 자리가 같음.
 #[test]
 fn limits_do_not_push_what_is_below() {
@@ -370,6 +391,12 @@ fn limits_do_not_push_what_is_below() {
     let want = place(&claude(|_| {}));
     assert_eq!(place(&tool_room(|all| all.clear())), want);
     assert_eq!(place(&claude(failed)), want);
+    // 모델마다 한도가 따로 있으면 줄이 더 많음
+    let many = claude(|a| {
+        let all = &mut a.seen.as_mut().unwrap().0;
+        all.extend_from_within(..);
+    });
+    assert_eq!(place(&many), want);
     let mut key = claude(|a| (a.limits, a.seen) = (Limits::NoPlan, None));
     assert_eq!(place(&key), want);
     key.state_mut().view.tools.reading = [ToolId::Claude].into();

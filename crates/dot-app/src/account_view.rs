@@ -7,7 +7,7 @@ use dot_core::{
     employee::Profile,
     tools::ToolId,
 };
-use eframe::egui::{Align, Label, Layout, Rect, Role, Sense, Ui, WidgetInfo, vec2};
+use eframe::egui::{Align, Label, Layout, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
 use std::time::Duration;
 
 const AS_SET: &str = "도구 설정대로";
@@ -176,7 +176,7 @@ const OLD: i64 = 10 * 60;
 /// 다시 찰 때가 지났으면 더 일찍 물어봄.
 const PASSED: i64 = 60;
 const ROW: f32 = 34.0;
-/// 답이 오기 전에도 비워 두는 줄 수.
+/// 답이 오기 전에도 비워 두는 줄 수. 더 많으면 안에서 스크롤함.
 const ROWS: usize = 3;
 
 fn passed(w: &Window) -> bool {
@@ -187,7 +187,8 @@ fn passed(w: &Window) -> bool {
 pub fn is_due(ui: &Ui, v: &ToolsView) -> bool {
     ui.ctx().request_repaint_after(Duration::from_secs(20));
     let old = |a: &Account| {
-        let past = a.seen.iter().any(|(all, _)| all.iter().any(passed));
+        // 방금 답을 듣지 못했으면 서둘러 다시 묻지 않음
+        let past = matches!(&a.limits, Limits::Known(all) if all.iter().any(passed));
         now() - a.asked > if past { PASSED } else { OLD }
     };
     let free = v.reading.is_empty() && !v.checking;
@@ -257,8 +258,17 @@ pub fn limits(ui: &mut Ui, v: &ToolsView, t: &ToolId) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         let all = seen.map_or(&[][..], |(all, _)| all);
-        for w in all {
-            window(ui, w, stale);
+        if all.len() > ROWS {
+            ScrollArea::vertical()
+                .id_salt("limits")
+                .auto_shrink(false)
+                .max_height(ROW * ROWS as f32)
+                .show(ui, |ui| {
+                    theme::keep_bar_room(ui);
+                    all.iter().for_each(|w| window(ui, w, stale));
+                });
+        } else {
+            all.iter().for_each(|w| window(ui, w, stale));
         }
         let size = vec2(ui.available_width(), 18.0);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
