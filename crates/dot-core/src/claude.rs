@@ -108,6 +108,9 @@ pub enum Hook {
     },
     ToolFinished {
         id: String,
+        /// 도구가 해냈는지. 말하지 않았으면 None.
+        #[serde(default)]
+        worked: Option<bool>,
     },
     Stopped {
         last: Option<String>,
@@ -183,10 +186,16 @@ pub fn parse_hook(body: &[u8]) -> Result<HookCall, serde_json::Error> {
         "PreToolUse" => Hook::ToolStarted {
             id: text("tool_use_id"),
             tool: text("tool_name"),
-            target: target(input),
+            target: target(&text("tool_name"), input),
         },
-        "PostToolUse" | "PostToolUseFailure" => Hook::ToolFinished {
+        event @ ("PostToolUse" | "PostToolUseFailure") => Hook::ToolFinished {
             id: text("tool_use_id"),
+            worked: match event {
+                "PostToolUseFailure" => Some(false),
+                // Codex만 `turn_id`를 보냄. 실패한 명령도 이 이름으로 알리고 성공했는지는 말하지 않음
+                _ if text("tool_name") == "Bash" && raw.rest.get("turn_id").is_some() => None,
+                _ => Some(true),
+            },
         },
         "PermissionRequest" => {
             let tool = text("tool_name");
@@ -217,8 +226,34 @@ impl Ask {
     }
 }
 
+/// Codex가 고친 파일의 이름들. 파일 하나에 머리글이 하나씩 있음.
+fn patched(patch: &str) -> Option<String> {
+    let heads = [
+        "*** Add File: ",
+        "*** Update File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    let path = |l: &str| {
+        heads.iter().find_map(|h| {
+            l.strip_prefix(h)?
+                .rsplit(['/', '\\'])
+                .next()
+                .map(String::from)
+        })
+    };
+    let names: Vec<String> = patch.lines().filter_map(path).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
 /// 채팅에 한 줄로 보일 대상: 파일 이름이나 명령 첫 줄.
-fn target(input: &Value) -> String {
+fn target(tool: &str, input: &Value) -> String {
+    if tool == "apply_patch" {
+        return input["command"]
+            .as_str()
+            .and_then(patched)
+            .unwrap_or_default();
+    }
     let file = |k: &str| {
         let path = input[k].as_str()?;
         path.rsplit(['/', '\\']).next()

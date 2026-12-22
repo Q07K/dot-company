@@ -194,11 +194,17 @@ fn reads_talk_and_steps() {
     );
     assert_eq!(
         hook("PostToolUse", json!({"tool_use_id": "u1"})),
-        Hook::ToolFinished { id: "u1".into() }
+        Hook::ToolFinished {
+            id: "u1".into(),
+            worked: Some(true)
+        }
     );
     assert_eq!(
         hook("PostToolUseFailure", json!({"tool_use_id": "u1"})),
-        Hook::ToolFinished { id: "u1".into() }
+        Hook::ToolFinished {
+            id: "u1".into(),
+            worked: Some(false)
+        }
     );
     assert_eq!(
         hook("Stop", json!({"last_assistant_message": "다 했어요"})),
@@ -206,6 +212,31 @@ fn reads_talk_and_steps() {
             last: Some("다 했어요".into())
         }
     );
+}
+
+/// Codex는 실패한 명령도 `PostToolUse`로 알림. 성공으로 보이면 안 됨.
+#[test]
+fn codex_does_not_say_how_a_command_ended() {
+    let ended = |tool: &str| {
+        let body = json!({"turn_id": "t1", "tool_use_id": "u1", "tool_name": tool});
+        match hook("PostToolUse", body) {
+            Hook::ToolFinished { worked, .. } => worked,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(ended("Bash"), None);
+    assert_eq!(ended("apply_patch"), Some(true));
+}
+
+#[test]
+fn codex_patch_shows_its_files() {
+    let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-*** Add File: no.rs\n+x\n*** Add File: C:\\work\\b.rs\n+y\n*** End Patch";
+    let input = json!({"command": patch});
+    let body = json!({"tool_name": "apply_patch", "tool_use_id": "u1", "tool_input": input});
+    let Hook::ToolStarted { target, .. } = hook("PreToolUse", body) else {
+        panic!()
+    };
+    assert_eq!(target, "a.rs, b.rs");
 }
 
 #[test]

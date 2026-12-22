@@ -1,6 +1,6 @@
 //! 회의 하나. 차례를 주고, 발언을 모으고, 검토 보고서를 받음. 누가 출근했는지는 모름.
 
-use crate::employee::EmployeeId;
+use crate::{employee::EmployeeId, report::split};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
@@ -395,52 +395,15 @@ pub struct Report {
     pub rest: String,
 }
 
-/// 제목에서 틀의 글을 뺌.
-fn written(head: &str) -> &str {
-    let forms = ["(결론 한 문장)", "결론 한 문장", "결론 한 줄"];
-    let left = forms.iter().find_map(|f| head.strip_prefix(f));
-    left.map_or(head, |l| l.trim_start_matches([':', '-', ' ']))
-}
-
 impl Report {
     pub fn parse(text: &str) -> Report {
-        let mut r = Report {
-            title: String::new(),
-            parts: Default::default(),
-            rest: String::new(),
-        };
-        let mut at = None;
-        let mut blank = false;
-        for line in text.lines() {
-            let head = line.trim_start_matches('#').trim();
-            let is_head = line.starts_with('#');
-            let bare = head.trim_matches(|c: char| c.is_whitespace() || "*:".contains(c));
-            if is_head && let Some(n) = PARTS.iter().position(|p| *p == bare) {
-                at = Some(n);
-                continue;
-            }
-            if is_head && at.is_none() && r.title.is_empty() {
-                r.title = written(head).into();
-                blank = r.title.is_empty();
-                continue;
-            }
-            // 틀의 제목을 그대로 두고 결론을 다음 줄에 쓴 것
-            if blank && at.is_none() && !line.trim().is_empty() {
-                r.title = line.trim().into();
-                blank = false;
-                continue;
-            }
-            let part = match at {
-                Some(n) => &mut r.parts[n],
-                None => &mut r.rest,
-            };
-            *part += line;
-            part.push('\n');
+        let blanks = ["(결론 한 문장)", "결론 한 문장", "결론 한 줄"];
+        let s = split(text, PARTS, &blanks);
+        Report {
+            title: s.title,
+            parts: s.parts.map(Option::unwrap_or_default),
+            rest: s.rest,
         }
-        for p in r.parts.iter_mut().chain([&mut r.rest]) {
-            *p = p.trim().into();
-        }
-        r
     }
 }
 

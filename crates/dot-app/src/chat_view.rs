@@ -3,6 +3,7 @@
 use crate::{
     approval_card::{self, approval_card},
     office_view::portrait,
+    report_view,
     theme::{self, CARD, GREEN, INK, MINE, MUTED, PAPER, RED, SAND, SHADE, STONE, YELLOW, small},
     tool_screen::ToolScreen,
 };
@@ -34,6 +35,8 @@ pub enum ChatAction {
     ClockIn,
     ClockOut,
     StartFresh,
+    /// 결재함에서 이 직원의 보고를 봄.
+    Paper,
 }
 
 /// 직원 한 명에게 쓰던 것.
@@ -264,7 +267,17 @@ fn items(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
             let busy = matches!(desk.presence, Presence::Working { .. } | Presence::Waiting);
             let mine = |i: &Item| matches!(i, Item::Me { .. });
             let latest = all.iter().rposition(mine).unwrap_or(0);
+            let brought = desk.report().map(|(r, _)| r);
             for (n, item) in all.iter().enumerate().skip(skip) {
+                if let Item::Report { report, taken, .. } = item {
+                    let waits = brought.is_some_and(|b| std::ptr::eq(b, report));
+                    let card =
+                        |ui: &mut Ui| report_view::card(ui, talk.look, report, *taken, waits);
+                    if ui.push_id(n, card).inner {
+                        *action = ChatAction::Paper;
+                    }
+                    continue;
+                }
                 ui.push_id(n, |ui| one(ui, item, busy && n >= latest, talk, action));
             }
             for text in &desk.pending {
@@ -291,6 +304,8 @@ fn one(ui: &mut Ui, item: &Item, now: bool, talk: &mut Talk, action: &mut ChatAc
             }
         }
         Item::Did { steps } => did(ui, steps, now),
+        // `items`가 그림
+        Item::Report { .. } => {}
         Item::Notice { text } => {
             ui.add(Label::new(small(text).color(MUTED)).wrap());
         }
@@ -373,7 +388,7 @@ fn did(ui: &mut Ui, steps: &[Step], now: bool) {
 fn verb(tool: &str) -> &str {
     match tool {
         "Read" => "읽기",
-        "Edit" | "MultiEdit" | "NotebookEdit" => "고치기",
+        "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" => "고치기",
         "Write" => "쓰기",
         "Bash" | "PowerShell" => "명령",
         "Glob" | "Grep" => "찾기",

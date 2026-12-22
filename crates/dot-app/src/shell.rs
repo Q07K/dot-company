@@ -377,6 +377,9 @@ impl Shell {
                 self.enter_room(floor);
             }
             Some(Click::MeetingRoom) => self.enter_room(floor),
+            Some(Click::Person(n)) if view.desks[n].report().is_some() => {
+                self.show_paper(floor, inbox_view::key(&view.desks[n], Wait::Done));
+            }
             Some(Click::Person(n)) => {
                 let id = view.desks[n].employee.id.clone();
                 self.chosen.insert(floor.clone(), id);
@@ -425,6 +428,12 @@ impl Shell {
             ChatAction::ClockIn => Order::ClockIn(id),
             ChatAction::ClockOut => Order::ClockOut(id),
             ChatAction::StartFresh => Order::StartFresh(id),
+            ChatAction::Paper => {
+                if let Some(w) = desk.waits() {
+                    self.show_paper(floor, inbox_view::key(desk, w));
+                }
+                return;
+            }
         };
         out.push(BuildingOrder::On(floor.clone(), order));
     }
@@ -1204,6 +1213,9 @@ mod tests;
 
 #[cfg(test)]
 mod inbox_tests;
+
+#[cfg(test)]
+mod report_tests;
 
 #[cfg(test)]
 mod staff_tests;

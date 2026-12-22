@@ -6,6 +6,7 @@ mod chat_view;
 mod inbox_view;
 mod keys;
 mod office_view;
+mod report_view;
 mod room_view;
 mod shell;
 mod staff_view;

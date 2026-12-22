@@ -10,6 +10,7 @@ use dot_core::{
     company::{Chair, Desk, Order, Presence, View},
     employee::EmployeeId,
     meeting::{Line, Meeting, PARTS, Pause, Report, SEATS, Stage},
+    report::plain,
     themes::Theme,
 };
 use eframe::egui::{
@@ -426,11 +427,6 @@ fn picture(ui: &mut Ui, looks: Vec<usize>, talks: Option<usize>, r: &mut Room) {
 }
 
 // ---------------------------------------------------------------- 보고서
-
-/// 굵은 글 표시는 화면에 그대로 나오면 지저분함.
-fn plain(text: &str) -> String {
-    text.replace("**", "")
-}
 
 fn reported(ui: &mut Ui, view: &View, m: &Meeting, r: &mut Room) -> RoomAction {
     let mut action = RoomAction::None;

@@ -391,8 +391,9 @@ pub(super) fn busy_company() -> BuildingView {
         message_id: "a".into(),
         index: 0,
         done: true,
-        delta: "결제 재시도 분리를 끝냈어요".into(),
+        delta: "# 결제 재시도 분리를 끝냈어요\n## 한 일\n- 모듈을 나눔\n## 확인한 것\n- 확인함: 시험 38개\n## 다음 할 일\n없음".into(),
     });
+    let stopped = dot_core::chat::Entry::Hook(dot_core::claude::Hook::Stopped { last: None });
     let busy = |t: &str| Presence::Working {
         doing: Some(t.into()),
     };
@@ -409,7 +410,7 @@ pub(super) fn busy_company() -> BuildingView {
     let desks = staff.into_iter().enumerate().map(|(n, (name, role, p))| {
         let entries = match p {
             Presence::Waiting => vec![ask.clone()],
-            Presence::Done => vec![said.clone()],
+            Presence::Done => vec![said.clone(), stopped.clone()],
             _ => vec![],
         };
         let mut d = desk(&entries);
@@ -478,6 +479,7 @@ fn shots() {
     if std::env::var_os("DOT_ONLY_THEMES").is_some() {
         return;
     }
+    super::report_tests::draw(&dir);
     super::inbox_tests::draw(&dir);
     let id = || AskId(uuid::Uuid::new_v4());
     let prompt = |t: &str| Entry::Hook(Hook::Prompt { text: t.into() });
@@ -496,7 +498,12 @@ fn shots() {
             target: target.into(),
         })
     };
-    let done = |id: &str| Entry::Hook(Hook::ToolFinished { id: id.into() });
+    let done = |id: &str| {
+        Entry::Hook(Hook::ToolFinished {
+            id: id.into(),
+            worked: Some(true),
+        })
+    };
     let old = id();
     let mut talk = vec![
         prompt("결제 재시도 때 중복 결제가 안 되게 막아 줘"),

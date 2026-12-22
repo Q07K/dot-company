@@ -60,6 +60,7 @@ fn screens() -> Vec<(&'static str, H)> {
     denying.run_steps(3);
     all.push(("inbox-deny", denying));
     all.push(("inbox", super::inbox_tests::inbox(done_meeting())));
+    all.extend(super::report_tests::report_screens());
     all.extend(rooms());
     all.extend(tool_rooms());
     all.extend(super::staff_tests::staff_rooms());
