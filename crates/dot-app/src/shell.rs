@@ -164,7 +164,7 @@ impl Shell {
         let screen = self
             .tool
             .as_mut()
-            .filter(|(s, _)| Some(&*s) == number.as_ref());
+            .filter(|(s, _)| Some(s) == number.as_ref());
         let orders = tool_room(ui, &v.tools, &mut self.tools, screen.map(|(_, s)| s));
         out.extend(orders.into_iter().map(BuildingOrder::Tool));
         ui.scope_builder(UiBuilder::new().id_salt("notes").max_rect(area), |ui| {

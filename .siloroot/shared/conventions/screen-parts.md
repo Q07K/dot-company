@@ -11,7 +11,8 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 
 ## 바탕
 
-- 위: 앱 이름 띠, 그 아래 층 띠. 가운데: 사무실. 오른쪽: 종이 칸 하나(목록, 채팅, 회의실, 채용, 회사 들이기)
+- 위: 앱 이름 띠와 방 고르기(사무실, 도구실), 그 아래 층 띠. 가운데: 사무실. 오른쪽: 종이 칸 하나(목록, 채팅, 회의실, 채용, 회사 들이기)
+- 도구실은 회사와 상관없는 방이라 층 띠와 사무실 없이 종이 칸 둘로 그림
 - 빈 화면에도 사무실을 그림. 글 한 줄만 있는 화면을 만들지 않음
 - 아직 되지 않는 기능의 탭이나 버튼은 그리지 않음
 
@@ -25,7 +26,7 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 | 작은 칸 | `theme::boxed` |
 | 버튼 | `theme::button`. 초록은 앞으로 가는 일, 빨강은 결재와 보내기, 나머지는 밝은 색 |
 | 고르는 칸 | `theme::check`. egui의 `checkbox`는 고르지 않아도 까맣게 보여 쓰지 않음 |
-| 상태 꼬리표 | `theme::badge`. 빨강은 나를 기다리는 것만 |
+| 상태 꼬리표 | `theme::badge`. 빨강은 나를 기다리는 것과 막힌 것만 |
 | 제목, 굵은 글, 작은 글 | `theme::title`, `theme::bold`, `theme::small` |
 | 얼굴 | `office_view::portrait` |
 

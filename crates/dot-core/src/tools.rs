@@ -16,6 +16,10 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+use winreg::{
+    RegKey,
+    enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+};
 
 const VERSION: u32 = 1;
 
@@ -495,6 +499,60 @@ fn fit(said: Result<(u16, String), String>) -> Fit {
     }
 }
 
+/// herdr는 사용자에게 저장된 환경 변수로 직원을 실행함. 앱이 받은 것과 다를 수 있음.
+/// 앱을 켠 뒤에 설치하거나 로그인한 것도 여기서 보임.
+fn saved_env(name: &str) -> Option<String> {
+    let user = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment");
+    user.ok()?.get_value(name).ok()
+}
+
+fn saved_path() -> Vec<PathBuf> {
+    const PC: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    let pc = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(PC);
+    let pc = pc.ok().and_then(|k| k.get_value::<String, _>("Path").ok());
+    let all = [pc, saved_env("Path")].into_iter().flatten();
+    let known = |n: &str| std::env::var(n).ok();
+    all.flat_map(|p| std::env::split_paths(&fill_in(&p, known)).collect::<Vec<_>>())
+        .collect()
+}
+
+/// `%이름%`을 값으로 바꿈. 모르는 이름은 그대로 둠.
+fn fill_in(text: &str, known: impl Fn(&str) -> Option<String>) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find('%') {
+        out += &rest[..at];
+        rest = &rest[at + 1..];
+        let value = rest
+            .find('%')
+            .and_then(|end| Some((known(&rest[..end])?, end)));
+        match value {
+            Some((v, end)) => {
+                out += &v;
+                rest = &rest[end + 1..];
+            }
+            None => out.push('%'),
+        }
+    }
+    out + rest
+}
+
+/// 앱에는 없고 사용자에게 저장된 로그인과 설정.
+fn missing_env(
+    has: impl Fn(&str) -> bool,
+    saved: impl Fn(&str) -> Option<String>,
+) -> impl Iterator<Item = (&'static str, String)> {
+    const NAMES: [&str; 6] = [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "CODEX_HOME",
+        "OPENAI_API_KEY",
+    ];
+    let new = NAMES.into_iter().filter(move |n| !has(n));
+    new.filter_map(move |n| Some((n, saved(n)?)))
+}
+
 /// 이 컴퓨터.
 pub struct ThisPc;
 
@@ -521,8 +579,9 @@ impl Probe for ThisPc {
         if name.is_absolute() {
             return files(Path::new(""));
         }
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).find_map(|d| files(&d))
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::env::split_paths(&path).chain(saved_path());
+        dirs.into_iter().find_map(|d| files(&d))
     }
 
     async fn run(&self, program: &Path, args: &[&str]) -> Option<String> {
@@ -530,6 +589,7 @@ impl Probe for ThisPc {
         for name in crate::herdr::outer_claude_here() {
             run.env_remove(name);
         }
+        run.envs(missing_env(|n| std::env::var_os(n).is_some(), saved_env));
         let run = run
             .args(args)
             .stdin(std::process::Stdio::null())

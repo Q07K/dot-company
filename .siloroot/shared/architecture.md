@@ -2,7 +2,7 @@
 type: architecture
 status: 사용 중
 created: 2026-12-22
-related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design/herdr-core-api.md, shared/design/meeting.md]
+related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design/herdr-core-api.md, shared/design/meeting.md, shared/design/tool-connections.md]
 ---
 
 # 시스템 개요
@@ -14,10 +14,12 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 | 부품 | 하는 일 |
 | --- | --- |
 | `crates/dot-core` | 화면이 없는 부분. 혼자 시험할 수 있음 |
-| `building.rs` | 건물. 층을 열고 닫음. 층마다 herdr 세션, 훅 서버, 폴더가 따로임 |
+| `building.rs` | 건물. 층을 열고 닫음. 층마다 herdr 세션, 훅 서버, 폴더가 따로임. 도구실은 건물 전체가 같이 씀 |
+| `tools.rs` | 도구와 모델 목록, 실행 방법, 연결 확인 |
 | `company.rs` | 회사 하나. 직원의 출근, 말, 결재, 상태. 다른 층을 모름 |
 | `herdr.rs`, `wire.rs` | herdr-core와 통신 |
 | `claude.rs` | Claude Code 실행 인자, 훅 설정 파일, 훅 내용 읽기 |
+| `codex.rs` | Codex 실행 인자, 훅 내용을 훅 서버에 전하기(`--tell`) |
 | `hooks.rs` | 훅을 받는 서버. `127.0.0.1`에만 열고 직원마다 열쇠가 다름 |
 | `chat.rs` | 훅을 채팅 항목으로 바꿈 |
 | `meeting.rs` | 회의 하나. 차례, 동의, 보고서 읽기. 직원과 통신하지 않음 |
@@ -29,12 +31,16 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 | `theme.rs` | 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
 | `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
 | `room_view.rs` | 회의실: 소집, 회의, 검토 보고서 |
+| `tools_view.rs` | 도구실: 도구, 모델, 앱 안 터미널. 채용할 때 도구 고르기 |
 | `tool_screen.rs`, `keys.rs` | 도구 화면 그리기, 키 입력 보내기 |
 
 ## 흐름
 
 - 말 보내기: 채팅 → `Building` → `Company` → herdr-core의 `terminal.send` → Claude Code
 - 답 받기: Claude Code → 훅 서버 → `Company` → 채팅 → 화면
+- Codex의 답 받기: Codex → `dot-company --tell` → 훅 서버. 그 뒤는 같음
+- 출근: `Tools::launch`가 도구마다 실행 인자와 환경 변수를 만듦 → herdr-core의 `terminal.run`
+- 도구실의 터미널: 층과 상관없는 herdr 세션 `dot-tools`에서 엶. 닫으면 세션도 끔
 - 결재: 훅이 답을 기다림 → 결재 요청 칸 → 사람이 누름 → 훅의 답으로 돌려줌. 답이 없으면 Claude Code가 계속 기다림
 - 회의: `Company`가 `Meeting`에서 다음 차례를 받아 직원에게 보냄 → 답이 끝나면(Stop 훅) 회의에 넣음 → 다음 차례
 - 결재를 기다리는 직원에게 보낸 말은 붙들어 뒀다가 답한 뒤에 보냄: `shared/issues/text-answers-approval.md`
@@ -49,6 +55,8 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 
 ## 고칠 때
 
+- 도구를 더할 때: `tools.rs`의 `launch`와 `check`, `shared/design/tool-connections.md`
+- 로컬 모델의 환경 변수: 로그인 토큰이 새지 않는지 가짜 서버로 다시 확인. `shared/design/local-models.md`
 - 훅 종류나 내용: `claude.rs`, `chat.rs`, `shared/design/employee-chat.md`
 - herdr-core 판올림: `herdr.rs`, `shared/design/herdr-core-api.md`
 - 결재 버튼: 사람이 누르지 않은 허용이 나가지 않는지 `chat_view/tests.rs`로 확인

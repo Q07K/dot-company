@@ -22,6 +22,11 @@ pub const NIGHT: Color32 = Color32::from_rgb(0x1d, 0x2b, 0x30);
 pub const TEAL: Color32 = Color32::from_rgb(0x3f, 0x5f, 0x66);
 /// 어두운 띠 위의 덜 중요한 글.
 pub const MIST: Color32 = Color32::from_rgb(0xb4, 0xc4, 0xbf);
+/// 도구의 네모.
+pub const BRICK: Color32 = Color32::from_rgb(0xb8, 0x64, 0x4a);
+pub const BLUE: Color32 = Color32::from_rgb(0x41, 0x5f, 0x8f);
+/// 종이 위의 가는 줄과 짙은 그늘.
+pub const EDGE: Color32 = Color32::from_rgb(0xcb, 0xbb, 0x97);
 /// 고른 것, 새 소식.
 pub const SAND: Color32 = Color32::from_rgb(0xf3, 0xd9, 0xa0);
 /// 쉬거나 없는 것.
@@ -220,7 +225,7 @@ fn on(fill: Color32) -> Color32 {
 fn shade(fill: Color32) -> Color32 {
     match fill {
         CARD | PAPER => SHADE,
-        SHADE => Color32::from_rgb(0xcb, 0xbb, 0x97),
+        SHADE => EDGE,
         _ => fill.lerp_to_gamma(INK, 0.3),
     }
 }
@@ -241,13 +246,13 @@ fn bevel(ui: &Ui, r: Rect, wide: f32, color: Color32, down: bool) {
 
 /// 종이 한 장. 칸의 바탕과 테두리.
 pub fn sheet(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    const EDGE: f32 = 18.0;
+    const INSIDE: f32 = 18.0;
     let r = ui.max_rect();
     ui.painter().rect_filled(r, 0.0, INK);
     ui.painter().rect_filled(r.shrink(LINE), 0.0, CARD);
     ui.painter().rect_filled(r.shrink(LINE + 2.0), 0.0, PAPER);
     bevel(ui, r.shrink(LINE), 4.0, SHADE, false);
-    let inside = UiBuilder::new().max_rect(r.shrink(EDGE));
+    let inside = UiBuilder::new().max_rect(r.shrink(INSIDE));
     ui.scope_builder(inside, body);
 }
 

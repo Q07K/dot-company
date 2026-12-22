@@ -265,3 +265,20 @@ async fn model_without_that_door() {
     assert_eq!(s.claude, Fit::NoDoor);
     assert_eq!(s.codex, Fit::Failed("그런 모델이 없음".into()));
 }
+
+#[test]
+fn saved_path_is_filled_in() {
+    let known = |n: &str| (n == "HOME_DIR").then(|| r"C:\me".to_string());
+    assert_eq!(
+        fill_in(r"%HOME_DIR%\bin;C:\x;%GONE%\y;50%", known),
+        r"C:\me\bin;C:\x;%GONE%\y;50%"
+    );
+}
+
+#[test]
+fn login_saved_for_the_user_is_used_when_the_app_does_not_have_it() {
+    let has = |n: &str| n == "ANTHROPIC_API_KEY";
+    let saved = |n: &str| n.contains("ANTHROPIC").then(|| "x".to_string());
+    let more: Vec<_> = missing_env(has, saved).map(|(n, _)| n).collect();
+    assert_eq!(more, ["ANTHROPIC_BASE_URL"]);
+}

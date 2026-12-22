@@ -295,8 +295,8 @@ fn right<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
 /// 도구의 두 글자와 색.
 fn face(t: &ToolId) -> (&'static str, Color32) {
     match t {
-        ToolId::Claude => ("CC", Color32::from_rgb(0xb8, 0x64, 0x4a)),
-        ToolId::Codex => ("CX", Color32::from_rgb(0x41, 0x5f, 0x8f)),
+        ToolId::Claude => ("CC", theme::BRICK),
+        ToolId::Codex => ("CX", theme::BLUE),
         ToolId::Own(_) => (">_", INK),
     }
 }
@@ -374,8 +374,7 @@ fn head(ui: &mut Ui, face: (&str, Color32), name: &str, sub: &str, end: impl FnO
 fn thin(ui: &mut Ui) {
     let size = vec2(ui.available_width(), 2.0);
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter()
-        .rect_filled(r, 0.0, Color32::from_rgb(0xcb, 0xbb, 0x97));
+    ui.painter().rect_filled(r, 0.0, theme::EDGE);
 }
 
 /// 확인한 것 한 줄.
@@ -475,7 +474,7 @@ fn tool(ui: &mut Ui, v: &ToolsView, t: &ToolId, r: &mut ToolRoom, out: &mut Vec<
         ),
         ToolId::Codex => (
             TIP,
-            "처음 출근할 때 Codex가 훅 5개를 신뢰할지 물어요. 신뢰하면 답과 결재 요청이 채팅으로 와요",
+            "처음 출근할 때 Codex가 훅을 신뢰할지 물어요. 이 앱의 훅 5개를 신뢰하면 답과 결재 요청이 채팅으로 와요",
         ),
         ToolId::Own(_) => (
             TIP,
@@ -797,7 +796,7 @@ fn field(ui: &mut Ui, name: &str, hint: &str, value: &mut String) {
     let label = ui.label(small(name).color(MUTED));
     ui.add(
         TextEdit::singleline(value)
-            .hint_text(eframe::egui::RichText::new(hint).color(Color32::from_gray(0xa8)))
+            .hint_text(eframe::egui::RichText::new(hint).color(theme::EDGE))
             .margin(Margin::symmetric(10, 7))
             .desired_width(420.0),
     )

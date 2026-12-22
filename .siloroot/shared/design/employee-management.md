@@ -60,7 +60,7 @@ herdr에서 에이전트가 만들어지는 방법과, GUI가 그것을 직원�
 ## 실행해서 확인할 것
 
 - [x] 다시 출근할 때 대화 잇기: Claude Code는 `--session-id`로 시작하고 `--resume`으로 이어짐. 퇴근한 뒤 다시 출근해도 앞의 말을 기억함
-- [ ] 다시 출근할 때 대화 잇기: Codex
-- [x] 결재 기준을 실행 옵션으로 바꾸기: Claude Code는 `--permission-mode`로 됨. 옵션을 주지 않으면 사용자의 원래 설정을 따름
-- [ ] Codex의 결재 기준 옵션: `--ask-for-approval`, `--sandbox`가 있음. 실행해 보지는 않음
+- [x] 다시 출근할 때 대화 잇기: Codex는 `resume <대화 번호>`로 이어짐
+- [x] 결재 기준을 실행 옵션으로 바꾸기: Claude Code는 `--permission-mode`로 됨. "매번 묻기"는 `manual`. 옵션을 주지 않으면 사용자의 원래 설정을 따름
+- [ ] Codex의 결재 기준 옵션: "매번 묻기"는 `--ask-for-approval on-request --sandbox read-only`로 넣음. 진짜 Codex에서 어떤 일까지 묻는지는 확인하지 않음
 - [x] Windows에서 템플릿 실행에 필요한 `sh`: 기본 설정에서는 실패함. 해결 방법은 `shared/issues/sh-not-on-path.md`

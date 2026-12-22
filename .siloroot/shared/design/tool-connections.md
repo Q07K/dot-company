@@ -1,8 +1,8 @@
 ---
 type: design
-status: 제안
+status: 사용 중
 created: 2026-12-22
-related: [shared/design/local-models.md, shared/design/employee-management.md, shared/design/herdr-core-api.md, shared/requirements/first-version.md, shared/issues/sh-not-on-path.md]
+related: [shared/design/local-models.md, shared/design/employee-management.md, shared/design/herdr-core-api.md, shared/requirements/first-version.md, shared/issues/sh-not-on-path.md, shared/issues/trial-trusted-hooks.md]
 tags: [도구, herdr]
 ---
 
@@ -24,6 +24,8 @@ tags: [도구, herdr]
 - 인사팀은 "누가 일하는가", 도구실은 "무엇으로 일하는가"를 맡음
 - 왼쪽에서 도구를 고르면 오른쪽에 그 도구를 자세히 보여 줌
 - 막힌 도구는 왼쪽 목록에 표시하고, 오른쪽 맨 위에 해결 버튼을 하나 둠
+- 도구 설정은 건물 전체가 같이 씀(`tools.json`). 고친 것은 다음에 출근하는 직원부터 적용됨
+- 쓰는 직원이 있는 도구나 모델은 목록에서 뺄 수 없음. 문 닫은 층의 직원도 셈
 
 ![도구실: 도구 하나씩 자세히](images/tools-detail.png)
 
@@ -41,25 +43,42 @@ tags: [도구, herdr]
 | --- | --- | --- | --- |
 | 설치와 버전 | `claude --version` | `codex --version` | 0.2초 안팎 |
 | 로그인 | `claude auth status`의 `loggedIn`. 직원과 같은 환경에서 확인 | `codex login status` | 0.3초 안쪽 |
-| 자세한 점검 | `claude doctor` | `codex doctor --json` | Codex는 20초. 사용자가 누를 때만 |
+| 자세한 점검 | `claude doctor` | `codex doctor --json` | Codex는 20초. 아직 넣지 않음 |
 
 - 도구에 로그인 방법이 여럿일 수 있음. 직원이 실제로 쓰는 방법을 함께 보여 줌
     - 시험에서 앱 쪽 환경만 보고 "로그인 안 됨"으로 잘못 판단함. 직원은 `CLAUDE_CODE_OAUTH_TOKEN` 환경 변수로 일하고 있었음
     - 환경 변수는 있는지만 봄. 값은 읽어서 보여 주거나 기록하지 않음
 - 로그인 여부는 종료 코드가 아니라 출력의 `loggedIn`으로 봄
 - 출력에 이메일과 조직 이름이 섞여 있음. 필요한 칸만 읽고 기록에 남기지 않음
-- 확인하는 때: 앱을 켤 때, 직원을 출근시키기 직전, "다시 확인"을 누를 때
+- 확인하는 때: 앱을 켤 때, "다시 확인"을 누를 때, 도구 설정을 바꿀 때, 도구실에서 연 터미널이 끝나거나 닫힐 때
+- herdr는 사용자에게 저장된 환경 변수로 직원을 실행함. 앱이 받은 환경에 없으면 저장된 것(로그인, 설정 폴더, `Path`)도 봄
+    - 앱을 켠 뒤 설치한 도구도 "다시 확인"으로 찾음
+- 직접 적은 명령은 프로그램이 있는지만 봄. 어떤 인자를 받는지 몰라 실행해 보지 않음
 
 ## 연결 규칙
 
 - 로그인은 도구의 로그인 명령을 앱 안 터미널에서 열어 사람이 함(`claude auth login`, `codex login`)
 - 앱은 비밀번호, 토큰, API 키를 받지도 저장하지도 않음
 - 업데이트, 훅, 폴더 신뢰 질문에 앱이 대신 답하지 않음
-- 로그인이 안 된 도구는 채용 화면에서 고를 수 없음. 이미 있는 직원은 "로그인 대기"로 보임
+- 로그인이 안 됐거나 찾지 못한 도구로는 채용할 수 없음. 까닭과 도구실로 가는 버튼을 보임
 - 모델과 결재 기준은 기본으로 도구에 정해 둔 사용자의 설정을 따름
 - 업데이트는 방법만 보여 줌. 실행은 사람이 함
 - 내가 띄운 모델을 쓰는 방법은 `shared/design/local-models.md`에 있음
-- 목록에 없는 도구는 실행 명령을 적어 연결함. 상태를 보고하지 않으면 "상태 모름"으로 보임
+- 목록에 없는 도구는 실행 명령을 적어 연결함
+    - 상태를 보고하지 않으면 "상태 모름"으로 보이고, 도구 화면에서 이야기함
+    - 답이 끝난 것을 알 수 없어 회의에 부르지 않음
+
+## Codex 직원
+
+- 채팅과 결재는 Codex의 훅으로 받음. 형식이 Claude Code의 훅과 같음
+- Codex의 훅은 명령만 실행할 수 있음. 앱이 자기 자신을 `--tell`로 실행하게 하고, 받은 내용을 `127.0.0.1` 훅 서버에 전함
+- 훅은 실행 옵션 `-c`로 줌. 사용자의 `~/.codex/config.toml`에 앱이 쓰는 것은 없음
+- 훅을 처음 볼 때 Codex가 신뢰할지 물음. 앱이 대신 답하지 않음
+    - 사람이 신뢰하면 Codex가 자기 설정 파일에 기록함. 직원이 달라도, 다시 출근해도 다시 묻지 않음
+    - 신뢰하지 않으면 답이 채팅에 오지 않음. 채팅에 까닭을 보이고 도구 화면을 엶
+    - "모두 신뢰"를 고르면 확인을 기다리던 다른 훅도 함께 신뢰됨
+- `--no-daemon`으로 실행함. 공용 서버를 거치면 직원마다 다른 환경 변수가 훅에 가지 않을 수 있음
+- Codex가 대화 제목을 지으려고 스스로 하는 말은 채팅에 보이지 않음
 
 ## 도구마다 다른 점 (기술 시험)
 
@@ -67,22 +86,23 @@ Claude Code 2.1.318, Codex 0.170.0, Windows 기준.
 
 | | Claude Code | Codex |
 | --- | --- | --- |
-| 상태 보고 | `idle`, `working`, `done`, `blocked` 확인 | `idle`, `working`, `error` 확인 |
+| 상태 보고 | `idle`, `working`, `done`, `blocked` 확인 | `idle`, `working`, `done`, `blocked`, `error` 확인 |
 | 지금 하는 일(`msg`) | 옴 | 이번 시험에서는 못 봄 |
 | 첫 화면의 질문 | 폴더 신뢰 | 훅 확인, 업데이트 안내 |
 | 질문이 떠 있을 때 | 상태 보고 없음 | 상태 보고 없음 |
 | 사용 한도가 찼을 때 | 확인 못 함 | `error`. 언제 풀리는지는 화면에만 나옴 |
-| 여러 줄 업무 보내기 | 바로 시작됨 | 한 번 해 보니 입력만 되고 시작되지 않음(`started: false`) |
+| 여러 줄 업무 보내기 | 바로 시작됨 | 긴 글은 붙여 넣은 글로 입력만 됨(`started: false`). 엔터를 한 번 더 누르면 시작됨 |
 
 - Codex에 엔터를 자동으로 더 보내면 위험함. 한도가 찼을 때 뜨는 모델 변경 질문에 "바꾸기"로 답하게 됨
     - `started: false`이고 상태가 `idle`일 때만 보냄
-- 시험에서 쓴 `--disable hooks`와 `--no-daemon`은 직원 파일에 넣지 않음. 사용자가 켜 둔 훅이 꺼짐
+- `--disable hooks`와 `--dangerously-bypass-hook-trust`는 쓰지 않음. 앞의 것은 사용자의 훅을 끄고, 뒤의 것은 신뢰 확인을 건너뜀
 
 ## 실행해서 확인할 것
 
-- [ ] Codex가 결재를 요청할 때 `blocked`와 `msg`가 오는지
+- [x] Codex 직원이 업무, 결재, 긴 업무, 다시 출근까지 되는지: 별도 설정 폴더와 가짜 모델 서버로 확인함. 진짜 계정으로 앱에서 해 보지는 않음
 - [ ] Codex가 보고서 양식을 지키는지
-- [ ] Codex에 여러 줄 업무를 보낼 때 시작되지 않는 원인
-- [ ] 로그인하지 않은 Codex에서 `codex login status`가 내는 값
+- [x] Codex에 여러 줄 업무를 보낼 때 시작되지 않는 원인: 긴 글을 붙여 넣은 글로 받음
+- [x] 로그인하지 않은 Codex에서 `codex login status`가 내는 값: "Not logged in"
+- [ ] Codex 직원이 낀 회의
 - [ ] Claude Code의 사용 한도가 찼을 때 상태
-- [ ] 로그인 명령을 앱 안 터미널에서 끝까지 할 수 있는지
+- [ ] 로그인 명령을 앱 안 터미널에서 끝까지 할 수 있는지. 터미널에 글을 치고 끝내는 것까지 확인함. 로그인은 사람이 해야 함

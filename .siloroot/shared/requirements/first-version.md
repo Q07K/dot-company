@@ -42,7 +42,7 @@ related: [shared/ideas/pixel-company.md, shared/design/tool-connections.md, shar
     - 두 층에서 직원을 동시에 돌려도 직원, 대화, 결재가 섞이지 않고, 다른 층에서 기다리는 일이 몇 건인지 보임
     - 앱을 껐다 켜도 직원과 지난 대화가 그대로 있음
     - 채팅과 도구 화면에 한글을 입력할 수 있음
-    - Codex 직원도 업무를 받고 보고서를 가져옴. 채팅까지 되는지는 시험한 뒤에 정함
+    - Codex 직원도 업무를 받고 보고서를 가져옴. 채팅과 결재도 됨
     - 로그인이 풀리면 도구실에 이유가 보이고, 거기서 로그인해 다시 일하게 할 수 있음
     - 목록에 없는 도구를 명령으로 연결해 직원으로 출근시킬 수 있음
 
@@ -73,9 +73,9 @@ related: [shared/ideas/pixel-company.md, shared/design/tool-connections.md, shar
 | --- | --- |
 | 아이디어 | `shared/ideas/pixel-company.md` |
 | 결정 | `shared/decisions/rust-egui.md`, `shared/decisions/runtime-herdr-core.md`, `shared/decisions/office-layout.md`, `shared/decisions/chat-first.md`, `shared/decisions/floors-as-companies.md` |
-| 설계 | `shared/design/company-mapping.md`, `shared/design/herdr-core-api.md`, `shared/design/office-screen.md`, `shared/design/employee-chat.md`, `shared/design/employee-management.md`, `shared/design/report.md`, `shared/design/tool-connections.md`, `shared/design/approval-inbox.md`, `shared/design/first-run.md`, `shared/design/floors.md`, `shared/design/meeting.md` |
+| 설계 | `shared/design/company-mapping.md`, `shared/design/herdr-core-api.md`, `shared/design/office-screen.md`, `shared/design/employee-chat.md`, `shared/design/employee-management.md`, `shared/design/report.md`, `shared/design/tool-connections.md`, `shared/design/local-models.md`, `shared/design/approval-inbox.md`, `shared/design/first-run.md`, `shared/design/floors.md`, `shared/design/meeting.md` |
 | 구현 계획 | `shared/plans/01-floors-and-chat.md` |
-| 이슈 | `shared/issues/sh-not-on-path.md` |
+| 이슈 | `shared/issues/sh-not-on-path.md`, `shared/issues/trial-trusted-hooks.md` |
 
 ## 결과
 

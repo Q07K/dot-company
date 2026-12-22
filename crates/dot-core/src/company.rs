@@ -205,7 +205,7 @@ pub enum Refused {
     IdTaken,
     #[error("다른 회의가 아직 끝나지 않았어요")]
     MeetingOpen,
-    #[error("일하고 있는 직원이 있어요")]
+    #[error("일하고 있거나 상태를 알 수 없는 직원이 있어요. 먼저 퇴근시켜 주세요")]
     SomeoneIsWorking,
     #[error("http://로 시작하고 비밀번호나 키가 없는 주소만 쓸 수 있어요")]
     BadAddress,
