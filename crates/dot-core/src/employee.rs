@@ -75,6 +75,20 @@ impl Job {
 pub struct Work {
     pub tool: ToolId,
     pub model: Option<String>,
+    /// 도구의 모델 가운데 고른 것의 이름. 없으면 도구의 설정을 따름.
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// 사고 수준. 도구가 받는 말 그대로임. 없으면 도구의 설정을 따름.
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+impl Work {
+    /// 하던 대화를 이어 갈 수 있는지. 다른 도구의 대화는 이어 갈 수 없고,
+    /// 지난 대화가 내 모델과 도구의 모델 사이를 저절로 넘어가지 않게 함.
+    pub fn same_talk(&self, other: &Work) -> bool {
+        (&self.tool, &self.model) == (&other.tool, &other.model)
+    }
 }
 
 /// 사람이 정하는 것.
@@ -86,7 +100,20 @@ pub struct Profile {
     pub dept: String,
     pub tool: ToolId,
     pub model: Option<String>,
+    pub engine: Option<String>,
+    pub effort: Option<String>,
     pub ask_always: bool,
+}
+
+impl Profile {
+    pub fn work(&self) -> Work {
+        Work {
+            tool: self.tool.clone(),
+            model: self.model.clone(),
+            engine: self.engine.clone(),
+            effort: self.effort.clone(),
+        }
+    }
 }
 
 /// 해고한 직원. 아이디를 다시 쓰면 새 직원이 옛 대화를 이어받으므로 남겨 둠.
@@ -116,7 +143,13 @@ pub struct Employee {
     /// 사용자가 띄운 모델의 아이디. 없으면 도구의 모델.
     #[serde(default)]
     pub model: Option<String>,
-    /// 일하는 중에 바꾼 것. 퇴근하면 `tool`과 `model`이 됨.
+    /// 도구의 모델 가운데 고른 것의 이름. 없으면 도구의 설정을 따름.
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// 사고 수준. 없으면 도구의 설정을 따름.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// 일하는 중에 바꾼 것. 퇴근하면 지금 것이 됨.
     #[serde(default)]
     pub next: Option<Work>,
     /// 도구의 대화 번호.
@@ -140,6 +173,8 @@ impl Employee {
             ask_always: false,
             tool: ToolId::default(),
             model: None,
+            engine: None,
+            effort: None,
             next: None,
             session: Uuid::new_v4(),
             has_talked: false,
@@ -156,6 +191,8 @@ impl Employee {
         Work {
             tool: self.tool.clone(),
             model: self.model.clone(),
+            engine: self.engine.clone(),
+            effort: self.effort.clone(),
         }
     }
 
@@ -164,7 +201,7 @@ impl Employee {
         [Some(self.work()), self.next.clone()].into_iter().flatten()
     }
 
-    /// 사람이 정해 둔 것. 도구와 모델은 다음 출근에 쓸 것임.
+    /// 사람이 정해 둔 것. 도구, 모델, 사고 수준은 다음 출근에 쓸 것임.
     pub fn profile(&self) -> Profile {
         let work = self.next.clone().unwrap_or_else(|| self.work());
         Profile {
@@ -174,31 +211,31 @@ impl Employee {
             dept: self.dept.clone(),
             tool: work.tool,
             model: work.model,
+            engine: work.engine,
+            effort: work.effort,
             ask_always: self.ask_always,
         }
     }
 
-    /// 도구와 모델은 `next`에 둠.
+    /// 도구, 모델, 사고 수준은 `next`에 둠.
     pub fn set(&mut self, p: Profile) {
+        let work = p.work();
         self.name = p.name;
         self.look = Some(p.look);
         self.role = p.role;
         self.dept = p.dept;
         self.ask_always = p.ask_always;
-        let work = Work {
-            tool: p.tool,
-            model: p.model,
-        };
         self.next = Some(work).filter(|w| *w != self.work());
     }
 
-    /// 바꾼 도구나 모델로 넘어감. 다른 도구의 대화는 이어 갈 수 없고,
-    /// 다른 모델로 지난 대화가 저절로 가지 않게 새 대화로 시작함.
+    /// 바꾼 것으로 넘어감. 대화를 이어 갈 수 없으면 새 대화로 시작함.
     pub fn move_on(&mut self) {
-        if let Some(w) = self.next.take() {
-            (self.tool, self.model) = (w.tool, w.model);
+        let Some(w) = self.next.take() else { return };
+        if !w.same_talk(&self.work()) {
             self.start_over();
         }
+        (self.tool, self.model) = (w.tool, w.model);
+        (self.engine, self.effort) = (w.engine, w.effort);
     }
 
     /// 지난 대화를 잇지 않게 함.

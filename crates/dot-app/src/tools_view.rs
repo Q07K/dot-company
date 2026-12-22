@@ -1,13 +1,14 @@
 //! 도구실. 왼쪽에서 도구나 모델을 고르면 오른쪽에 하나씩 자세히 보임.
 
 use crate::{
-    chat_view,
+    account_view, chat_view,
     office_view::portrait,
     theme::{self, CARD, GREEN, INK, MINE, MUTED, NIGHT, RED, SAND, SHADE, Tint, YELLOW, small},
     tool_screen::ToolScreen,
 };
 use dot_core::{
     building::{Stage, ToolTerminal, ToolsView, User},
+    employee::Profile,
     tools::{Fit, LocalModel, Setup, ToolId, ToolOrder, ToolState},
 };
 use eframe::egui::{
@@ -83,75 +84,43 @@ pub fn trouble(v: &ToolsView, tool: &ToolId, model: Option<&str>) -> Option<&'st
     }
 }
 
-/// 채용할 때 도구와 모델을 고름. 고른 도구로 일할 수 없으면 그 까닭.
-pub fn choose(
-    ui: &mut Ui,
-    v: &ToolsView,
-    tool: &mut ToolId,
-    model: &mut Option<String>,
-) -> Option<&'static str> {
+/// 채용할 때와 고칠 때 도구, 모델, 사고 수준을 고름. 고른 도구로 일할 수 없으면 그 까닭.
+pub fn choose(ui: &mut Ui, v: &ToolsView, p: &mut Profile) -> Option<&'static str> {
     ui.label(small("일하는 도구").color(MUTED));
     ui.horizontal_wrapped(|ui| {
         for t in v.tools.all() {
-            let fill = if *tool == t { SAND } else { CARD };
+            let fill = if p.tool == t { SAND } else { CARD };
             if theme::button(ui, v.tools.name(&t), fill).clicked() {
-                let fits = |id: &String| v.tools.model(id).is_some_and(|m| m.fits(&t));
-                model.take_if(|id| !fits(id));
-                *tool = t;
+                account_view::take_tool(v, p, t);
             }
         }
     });
-    if !v.tools.models.is_empty() {
-        ui.label(small("모델").color(MUTED));
-        ui.horizontal_wrapped(|ui| {
-            let fill = if model.is_none() { SAND } else { CARD };
-            if theme::button(ui, "도구 설정대로", fill).clicked() {
-                *model = None;
-            }
-            for m in &v.tools.models {
-                let fill = if model.as_ref() == Some(&m.id) {
-                    SAND
-                } else {
-                    CARD
-                };
-                let b = ui.add_enabled_ui(m.fits(tool), |ui| theme::button(ui, &m.name, fill));
-                if b.inner.clicked() {
-                    *model = Some(m.id.clone());
-                }
-            }
-        });
-    }
+    account_view::pick(ui, v, p);
     let wide = ui.available_width();
-    // 다른 도구를 골라 글의 줄 수가 달라져도 아래가 밀리지 않게, 가장 긴 글의 자리를 비워 둠
-    let tall = |t: &ToolId, m: Option<&str>| {
-        let font = eframe::egui::FontId::proportional(theme::SMALL);
-        let (text, _) = how_it_works(v, t, m);
-        ui.painter().layout(text, font, MUTED.into(), wide).size().y
+    // 다른 것을 골라 글의 줄 수가 달라져도 아래가 밀리지 않게, 가장 긴 글의 자리를 비워 둠
+    let font = eframe::egui::FontId::proportional(theme::SMALL);
+    let tall = [account_view::LONGEST, NO_CHAT].map(|text| {
+        let all = ui
+            .painter()
+            .layout(text.into(), font.clone(), MUTED.into(), wide);
+        all.size().y
+    });
+    let tall = tall[0].max(tall[1]);
+    let trouble = trouble(v, &p.tool, p.model.as_deref());
+    let (text, color) = match trouble {
+        Some(why) => (format!("{}: {why}", v.tools.name(&p.tool)), RED),
+        None if p.tool.answers() => (account_view::about(v, p), MUTED),
+        None => (NO_CHAT.into(), MUTED),
     };
-    let all = v.tools.all();
-    let all = all.iter().flat_map(|t| [tall(t, None), tall(t, Some(""))]);
-    let tall = all.fold(0.0, f32::max);
-    let (text, color) = how_it_works(v, tool, model.as_deref());
     ui.allocate_ui(vec2(wide, tall), |ui| {
         ui.set_min_height(tall);
         ui.add(Label::new(small(text).color(color)).wrap());
     });
-    trouble(v, tool, model.as_deref())
+    trouble
 }
 
-/// 고른 도구와 모델로 어떻게 일하는지, 또는 일할 수 없는 까닭.
-fn how_it_works(v: &ToolsView, tool: &ToolId, model: Option<&str>) -> (String, Tint) {
-    let name = v.tools.name(tool);
-    match trouble(v, tool, model) {
-        Some(why) => (format!("{name}: {why}"), RED),
-        None if model.is_some() => ("내 로그인을 쓰지 않고 이 모델로만 일해요".into(), MUTED),
-        None if tool.answers() => (format!("{name}의 로그인과 설정으로 일해요"), MUTED),
-        None => (
-            "답이 채팅으로 오지 않아 도구 화면에서 이야기해요".into(),
-            MUTED,
-        ),
-    }
-}
+const NO_CHAT: &str =
+    "답이 채팅으로 오지 않아 도구 화면에서 이야기해요. 모델은 실행 명령에 적어 주세요";
 
 pub fn tool_room(
     ui: &mut Ui,
@@ -160,6 +129,9 @@ pub fn tool_room(
     screen: Option<&mut ToolScreen>,
 ) -> Vec<ToolOrder> {
     let mut out = vec![];
+    if account_view::is_due(ui, v) {
+        out.push(ToolOrder::Limits);
+    }
     let gone = match &r.pick {
         Pick::Tool(t) => !v.tools.all().contains(t),
         Pick::Model(m) => v.tools.model(m).is_none(),
@@ -260,7 +232,10 @@ fn list(ui: &mut Ui, v: &ToolsView, r: &mut ToolRoom, out: &mut Vec<ToolOrder>) 
             };
             let on = r.pick == Pick::Tool(t.clone());
             let name = v.tools.name(&t).to_string();
-            let sub = format!("직원 {count}명이 사용");
+            let sub = match account_view::most_used(v, &t) {
+                Some(used) => format!("직원 {count}명 · 한도 {used}% 씀"),
+                None => format!("직원 {count}명이 사용"),
+            };
             if row(ui, face(&t), &name, &sub, tag, on) {
                 r.go(Pick::Tool(t));
             }
@@ -522,6 +497,10 @@ fn tool(ui: &mut Ui, v: &ToolsView, t: &ToolId, r: &mut ToolRoom, out: &mut Vec<
         });
     }
     ui.add_space(6.0);
+    if t.answers() {
+        account_view::limits(ui, v, t);
+        ui.add_space(6.0);
+    }
     match setup {
         Some(setup) => two(
             ui,

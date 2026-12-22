@@ -3,6 +3,7 @@
 //! 비밀번호, 토큰, API 키는 받지도 저장하지도 않음. 로그인은 도구의 화면에서 사람이 함.
 
 use crate::{
+    account::Talk,
     claude::{self, write_hook_files},
     codex,
     company::Refused,
@@ -13,8 +14,10 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    process::Stdio,
     time::Duration,
 };
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 use winreg::{
     RegKey,
@@ -23,7 +26,7 @@ use winreg::{
 
 const VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ToolId {
     #[default]
     Claude,
@@ -153,6 +156,8 @@ pub struct Launch {
 pub enum ToolOrder {
     /// 모든 도구를 다시 확인함.
     Check,
+    /// 모델 목록과 사용 한도만 다시 물어봄.
+    Limits,
     Setup(ToolId, Setup),
     AddOwn {
         name: String,
@@ -243,6 +248,10 @@ impl Tools {
         let mut env = BTreeMap::new();
         let setup = self.setup(&e.tool).cloned().unwrap_or_default();
         let ask_always = setup.ask_always || e.ask_always;
+        // 내 모델이 무엇을 받는지는 모름. 도구의 모델에서 고른 것을 넘기지 않음
+        let own = |chosen: &Option<String>| chosen.clone().filter(|_| local.is_none());
+        let engine = own(&e.engine).or(own(&setup.model));
+        let effort = own(&e.effort);
         let mut add = |all: &[&str]| argv.extend(all.iter().map(|s| s.to_string()));
         match &e.tool {
             ToolId::Claude => {
@@ -252,8 +261,11 @@ impl Tools {
                 let files = write_hook_files(dir, role, e, port, &env);
                 let files = files.map_err(|e| e.to_string())?;
                 add(&as_refs(&claude::launch_argv(e, &files)));
-                if let Some(m) = setup.model.as_deref().filter(|_| local.is_none()) {
+                if let Some(m) = &engine {
                     add(&["--model", m]);
+                }
+                if let Some(level) = &effort {
+                    add(&["--effort", level]);
                 }
                 if ask_always {
                     add(&["--permission-mode", "manual"]);
@@ -274,8 +286,12 @@ impl Tools {
                     );
                     add(&["-c", r#"model_provider="dot-local""#, "-c", &provider]);
                 }
-                if let Some(m) = local.map(|m| &m.model).or(setup.model.as_ref()) {
+                if let Some(m) = local.map(|m| &m.model).or(engine.as_ref()) {
                     add(&["-m", m]);
+                }
+                if let Some(level) = &effort {
+                    let level = format!("model_reasoning_effort={}", codex::quoted(level));
+                    add(&["-c", &level]);
                 }
                 if ask_always {
                     add(&["--ask-for-approval", "on-request", "--sandbox", "read-only"]);
@@ -375,6 +391,9 @@ pub trait Probe: Send + Sync {
     async fn run(&self, program: &Path, args: &[&str]) -> Option<String>;
     /// `body`가 있으면 POST.
     async fn ask(&self, url: &str, body: Option<Value>) -> Result<(u16, String), String>;
+    /// 프로그램을 켜 두고 한 줄씩 말을 주고받음. 할 말이 끝나거나 프로그램이 끝나면 돌아옴.
+    /// `without`는 넘기지 않을 환경 변수.
+    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk);
 }
 
 pub async fn check(p: &dyn Probe, tools: &Tools) -> States {
@@ -554,10 +573,51 @@ fn missing_env(
     new.filter_map(move |n| Some((n, saved(n)?)))
 }
 
+/// 직원과 같은 환경에서 창 없이 돌림. 버리면 프로그램도 끝남.
+fn command(program: &Path, args: &[&str]) -> tokio::process::Command {
+    let mut run = tokio::process::Command::new(program);
+    for name in crate::herdr::outer_claude_here() {
+        run.env_remove(name);
+    }
+    run.envs(missing_env(|n| std::env::var_os(n).is_some(), saved_env));
+    run.args(args)
+        .creation_flags(crate::herdr::CREATE_NO_WINDOW)
+        .kill_on_drop(true);
+    run
+}
+
+/// 프로그램이 스스로 끝날 때까지 줄을 주고받음.
+async fn converse(mut child: tokio::process::Child, talk: &mut dyn Talk) -> std::io::Result<()> {
+    let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
+        return Ok(());
+    };
+    let mut from = BufReader::new(from).lines();
+    let mut say = talk.open();
+    loop {
+        for line in say.drain(..) {
+            to.write_all(format!("{line}\n").as_bytes()).await?;
+        }
+        to.flush().await?;
+        if talk.is_done() {
+            break;
+        }
+        let Some(line) = from.next_line().await? else {
+            break;
+        };
+        say = talk.hear(&line);
+    }
+    // 말이 끝난 것을 알려 스스로 끝나게 함. 나머지 말은 버림
+    drop(to);
+    while from.next_line().await?.is_some() {}
+    child.wait().await.map(|_| ())
+}
+
 /// 이 컴퓨터.
 pub struct ThisPc;
 
 const RUN_LIMIT: Duration = Duration::from_secs(20);
+/// 한도는 도구가 서버에 물어보느라 10초 가까이 걸리기도 함.
+const TALK_LIMIT: Duration = Duration::from_secs(60);
 /// 큰 모델은 처음 부를 때 메모리에 올리느라 오래 걸림.
 const ASK_LIMIT: Duration = Duration::from_secs(180);
 
@@ -586,21 +646,28 @@ impl Probe for ThisPc {
     }
 
     async fn run(&self, program: &Path, args: &[&str]) -> Option<String> {
-        let mut run = tokio::process::Command::new(program);
-        for name in crate::herdr::outer_claude_here() {
-            run.env_remove(name);
-        }
-        run.envs(missing_env(|n| std::env::var_os(n).is_some(), saved_env));
-        let run = run
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .creation_flags(crate::herdr::CREATE_NO_WINDOW)
-            .kill_on_drop(true)
-            .output();
+        let run = command(program, args).stdin(Stdio::null()).output();
         let out = tokio::time::timeout(RUN_LIMIT, run).await.ok()?.ok()?;
         // 로그인 여부를 오류 쪽에 적는 도구가 있음
         let said = [out.stdout, out.stderr].concat();
         Some(String::from_utf8_lossy(&said).into())
+    }
+
+    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk) {
+        let mut run = command(program, args);
+        without.iter().for_each(|n| {
+            run.env_remove(n);
+        });
+        // 회사 폴더의 설정이 섞이지 않게 함
+        let child = run
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(child) = child {
+            let _ = tokio::time::timeout(TALK_LIMIT, converse(child, talk)).await;
+        }
     }
 
     async fn ask(&self, url: &str, body: Option<Value>) -> Result<(u16, String), String> {

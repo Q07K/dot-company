@@ -568,7 +568,8 @@ fn shots() {
             .save(dir.join(format!("{name}.png")))
             .unwrap();
     }
-    for (name, mut h) in tool_rooms() {
+    let more = super::account_tests::account_screens();
+    for (name, mut h) in tool_rooms().into_iter().chain(more) {
         for size in [[1280.0, 800.0], [800.0, 600.0]] {
             h.set_size(size.into());
             h.run_steps(4);
@@ -830,6 +831,7 @@ pub(super) fn with_tools(mut view: BuildingView) -> BuildingView {
         }
         .into(),
         states: states.into(),
+        accounts: super::account_tests::accounts(),
         ..ToolsView::default()
     };
     view
@@ -916,6 +918,9 @@ fn login_is_asked_from_the_tool_that_needs_it() {
 #[test]
 fn tool_setup_can_be_changed() {
     let mut h = tool_room();
+    h.get_by_label("다음에 출근하는 직원부터 적용돼요")
+        .scroll_to_me();
+    h.run_steps(30);
     h.get_by_label("매번 묻기").click();
     h.run_steps(2);
     write(&mut h, "모델 이름", "opus");
@@ -979,8 +984,7 @@ fn hired(h: &Harness<'static, S>) -> (ToolId, Option<String>) {
 #[test]
 fn hire_with_my_own_model() {
     let mut h = hire_dialog();
-    h.get_by_label("집 서버").click();
-    h.run_steps(2);
+    super::account_tests::choose(&mut h, "모델", "내 모델 · 집 서버");
     h.get_by_label("채용하고 출근").click();
     h.run_steps(2);
     let id = h.state().view.tools.tools.models[0].id.clone();
@@ -1004,8 +1008,7 @@ fn tool_that_needs_login_cannot_be_hired_with() {
 #[test]
 fn model_that_does_not_fit_the_tool_is_let_go() {
     let mut h = hire_dialog();
-    h.get_by_label("집 서버").click();
-    h.run_steps(2);
+    super::account_tests::choose(&mut h, "모델", "내 모델 · 집 서버");
     // 이 서버는 Codex와 말할 줄 모름
     h.get_by_label("Codex").click();
     h.run_steps(2);

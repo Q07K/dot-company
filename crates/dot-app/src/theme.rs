@@ -5,8 +5,11 @@
 use dot_core::themes::{self, Dot, Part, Rgb, Slot, Theme};
 use eframe::egui::{
     self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
-    Galley, Id, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Style,
-    TextStyle, Ui, UiBuilder, WidgetInfo, style::ScrollStyle, vec2,
+    Galley, Id, Margin, Popup, PopupCloseBehavior, Rect, Response, RichText, Role, ScrollArea,
+    Sense, Stroke, StrokeKind, Style, TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo,
+    WidgetText,
+    style::{ScrollStyle, StyleModifier},
+    vec2,
 };
 use std::{cell::RefCell, sync::Arc};
 
@@ -263,6 +266,78 @@ fn face(ui: &Ui, r: &Response, galley: Arc<Galley>, text: &str, fill: Tint) {
     if r.hovered() && ui.is_enabled() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+}
+
+/// 누르면 고를 것이 위에 겹쳐 뜨는 칸. 자리와 크기는 고른 것과 상관없이 같음.
+pub fn pick(ui: &mut Ui, name: &str, now: &str, wide: f32, list: impl FnOnce(&mut Ui)) {
+    const ARROW: f32 = 30.0;
+    let (rect, r) = ui.allocate_exact_size(vec2(wide, 32.0), Sense::click());
+    let galley = short(ui, now, wide - ARROW - 12.0);
+    // 가운데가 아니라 왼쪽에 맞춤
+    let at = rect.left_center() + vec2(12.0, -galley.size().y / 2.0);
+    let empty = ui
+        .painter()
+        .layout_no_wrap(String::new(), thick_font(SMALL), INK.into());
+    face(ui, &r, empty, &format!("{name}: {now}"), CARD);
+    ui.painter().galley(at.round(), galley, INK.into());
+    let tip = egui::pos2(rect.right() - 18.0, rect.center().y - 4.0).round();
+    for n in 0..4 {
+        let n = n as f32;
+        let dots = Rect::from_min_size(
+            tip + vec2(n * 2.0 - 7.0, n * 2.0),
+            vec2(14.0 - n * 4.0, 2.0),
+        );
+        ui.painter().rect_filled(dots, 0.0, INK);
+    }
+    let edge = Frame::new().fill(CARD.into()).stroke(line());
+    Popup::menu(&r)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(edge)
+        // 차림표의 모양을 쓰면 스크롤 막대의 색이 달라짐
+        .style(StyleModifier::default())
+        .gap(2.0)
+        .show(|ui| {
+            ui.set_width(wide - LINE * 2.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .max_height(ITEM * 9.5)
+                .show(ui, |ui| {
+                    keep_bar_room(ui);
+                    list(ui);
+                });
+        });
+}
+
+const ITEM: f32 = 30.0;
+
+/// 한 줄로 쓰고 `wide`를 넘으면 줄임.
+fn short(ui: &Ui, text: &str, wide: f32) -> Arc<Galley> {
+    let text = WidgetText::from(small(text).color(INK));
+    text.into_galley(ui, Some(TextWrapMode::Truncate), wide, TextStyle::Small)
+}
+
+/// `pick`의 목록에 있는 것 하나. 고르면 목록을 닫음.
+pub fn item(ui: &mut Ui, text: &str, on: bool) -> bool {
+    let size = vec2(ui.available_width(), ITEM);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, text));
+    if on {
+        ui.painter().rect_filled(rect, 0.0, SAND);
+    }
+    if ui.is_enabled() && (r.hovered() || r.has_focus()) {
+        let ring = Stroke::new(2.0, INK);
+        ui.painter()
+            .rect_stroke(rect, 0.0, ring, StrokeKind::Inside);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let galley = short(ui, text, rect.width() - 20.0);
+    let at = rect.left_center() + vec2(10.0, -galley.size().y / 2.0);
+    ui.painter().galley(at.round(), galley, INK.into());
+    if r.clicked() {
+        ui.close();
+    }
+    r.clicked()
 }
 
 /// 정해진 자리를 다 쓰는 큰 단추. 마우스로만 누를 수 있음.

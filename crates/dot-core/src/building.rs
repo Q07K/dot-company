@@ -1,6 +1,7 @@
 //! 건물. 층마다 herdr 세션, 훅 서버, 저장 폴더를 따로 두고 회사 하나씩 엶. 화면은 이것만 부름.
 
 use crate::{
+    account::{self, Account, Answer},
     company::{Company, Core, Order, Presence, Refused, View},
     employee::{Employee, EmployeeId, Work},
     herdr::{
@@ -167,6 +168,10 @@ pub struct ToolsView {
     pub states: Arc<States>,
     /// 도구를 확인하는 중.
     pub checking: bool,
+    /// 도구마다 고를 수 있는 모델과 사용 한도. 아직 답을 듣지 못한 도구는 없음.
+    pub accounts: Arc<HashMap<ToolId, Account>>,
+    /// 모델과 한도를 물어보는 중인 도구.
+    pub reading: BTreeSet<ToolId>,
     /// 확인하는 중인 모델.
     pub asking: BTreeSet<String>,
     /// 문을 연 층의 직원.
@@ -259,6 +264,7 @@ enum Event {
 /// 도구실에서 뒤에 돌린 일의 결과.
 enum News {
     Checked(u64, States),
+    Read(u64, ToolId, Option<Answer>),
     Asked(String, ModelState),
     /// 연 터미널의 주소.
     Opened(u64, Result<(Arc<dyn Core>, String), String>),
@@ -304,6 +310,9 @@ pub struct Building {
     /// 마지막으로 시작한 확인의 번호. 끝나면 None.
     checking: Option<u64>,
     tools_unsaved: Option<String>,
+    accounts: Arc<HashMap<ToolId, Account>>,
+    /// 물어보는 중인 도구와 마지막으로 시작한 물음의 번호.
+    reading: HashMap<ToolId, u64>,
     asking: BTreeSet<String>,
     terminal: Option<Terminal>,
     /// 도구 세션을 켜고 끄는 일. 앞의 일이 끝나야 다음 일을 함.
@@ -362,6 +371,8 @@ impl Building {
             states: Arc::default(),
             checking: None,
             tools_unsaved: None,
+            accounts: Arc::default(),
+            reading: HashMap::new(),
             asking: BTreeSet::new(),
             terminal: None,
             tool_door: None,
@@ -391,6 +402,7 @@ impl Building {
             b.file.last = b.any_open();
         }
         b.check_tools();
+        b.read_idle_accounts();
         Ok(b)
     }
 
@@ -668,14 +680,24 @@ impl Building {
 
     fn tool_order(&mut self, o: ToolOrder) -> Result<(), Refused> {
         match o {
-            ToolOrder::Check => self.check_tools(),
+            ToolOrder::Check => {
+                self.check_tools();
+                self.read_idle_accounts();
+            }
+            ToolOrder::Limits => self.read_idle_accounts(),
             ToolOrder::Setup(tool, setup) => {
+                let program = |t: &Tools| t.setup(&tool).and_then(|s| s.program.clone());
+                let old = program(&self.tools);
                 self.change_tools(|t| match tool {
                     ToolId::Claude => t.claude = setup,
                     ToolId::Codex => t.codex = setup,
                     ToolId::Own(_) => {}
                 });
                 self.check_tools();
+                if program(&self.tools) != old {
+                    self.forget_account(&tool);
+                    self.read_account(tool);
+                }
             }
             ToolOrder::AddOwn { name, command } => {
                 let own = OwnTool::new(&name, &command);
@@ -740,6 +762,32 @@ impl Building {
             let states = check(&*probe, &tools).await;
             let _ = tx.send(News::Checked(number, states));
         });
+    }
+
+    /// 물어보는 중이 아닌 도구에만 물어봄.
+    fn read_idle_accounts(&mut self) {
+        for tool in [ToolId::Claude, ToolId::Codex] {
+            if !self.reading.contains_key(&tool) {
+                self.read_account(tool);
+            }
+        }
+    }
+
+    /// 앞서 물어본 것의 답은 버림.
+    fn read_account(&mut self, tool: ToolId) {
+        self.opened += 1;
+        let number = self.opened;
+        self.reading.insert(tool.clone(), number);
+        let (probe, tools, tx) = (self.probe.clone(), self.tools.clone(), self.news.0.clone());
+        tokio::spawn(async move {
+            let answer = account::read(&*probe, &tools, &tool).await;
+            let _ = tx.send(News::Read(number, tool, answer));
+        });
+    }
+
+    /// 다른 계정이 되었을 수 있을 때 부름.
+    fn forget_account(&mut self, tool: &ToolId) {
+        Arc::make_mut(&mut self.accounts).remove(tool);
     }
 
     fn ask_model(&mut self, id: &str) {
@@ -839,15 +887,25 @@ impl Building {
     }
 
     fn close_tool(&mut self) {
-        if self.terminal.take().is_none() {
+        let Some(t) = self.terminal.take() else {
             return;
-        }
+        };
         let sessions = self.sessions.clone();
         self.at_tool_door(async move {
             let _ = sessions.stop(TOOL_SESSION).await;
         });
-        // 로그인했거나 설정을 바꿨을 수 있음
+        self.look_again(t.shown.tool, t.shown.login);
+    }
+
+    /// 도구의 터미널에서 로그인했거나 설정을 바꿨을 수 있음.
+    fn look_again(&mut self, tool: ToolId, login: bool) {
         self.check_tools();
+        if login {
+            self.forget_account(&tool);
+        }
+        if tool.answers() {
+            self.read_account(tool);
+        }
     }
 
     fn news(&mut self, n: News) {
@@ -856,6 +914,19 @@ impl Building {
                 if self.checking == Some(number) {
                     self.checking = None;
                     self.states = Arc::new(states);
+                }
+            }
+            News::Read(number, tool, answer) => {
+                if self.reading.get(&tool) != Some(&number) {
+                    return;
+                }
+                self.reading.remove(&tool);
+                let accounts = Arc::make_mut(&mut self.accounts);
+                let old = accounts.remove(&tool);
+                // 프로그램이 없으면 아는 것도 없음
+                if let Some(a) = answer {
+                    let new = Account::new(a, account::now(), old.as_ref());
+                    accounts.insert(tool, new);
                 }
             }
             News::Asked(id, state) => {
@@ -884,7 +955,8 @@ impl Building {
                 };
                 if let Some(t) = self.terminal.as_mut().filter(mine) {
                     t.shown.stage = Stage::Ended;
-                    self.check_tools();
+                    let (tool, login) = (t.shown.tool.clone(), t.shown.login);
+                    self.look_again(tool, login);
                 }
             }
         }
@@ -910,6 +982,8 @@ impl Building {
             tools: self.tools.clone(),
             states: self.states.clone(),
             checking: self.checking.is_some(),
+            accounts: self.accounts.clone(),
+            reading: self.reading.keys().cloned().collect(),
             asking: self.asking.clone(),
             users,
             terminal: self.terminal.as_ref().map(|t| t.shown.clone()),

@@ -182,7 +182,7 @@ fn employee_can_be_edited() {
     let mut want = profile_of(&h, 3);
     write(&mut h, Role::TextInput, "이름", " 강낭콩 ");
     write(&mut h, Role::TextInput, "부서", "디자인팀");
-    click(&mut h, "집 서버");
+    super::account_tests::choose(&mut h, "모델", "내 모델 · 집 서버");
     h.get_by_label_contains("새 대화로 시작해요");
     click(&mut h, "저장");
     want.name = "강낭콩".into();
@@ -422,17 +422,14 @@ fn form_stays_when_a_tool_is_chosen() {
             ["부서", "첫 업무"].map(|n| h.get_all_by_label(n).map(|n| n.rect()).collect::<Vec<_>>())
         };
         let before = spots(&h);
-        for name in [
-            "Codex",
-            "내 도구",
-            "Claude Code",
-            "집 서버",
-            "기획자",
-            "모습 바꾸기",
-        ] {
+        for name in ["Codex", "내 도구", "Claude Code", "기획자", "모습 바꾸기"] {
             click(&mut h, name);
             assert_eq!(spots(&h), before, "{name} {size:?}");
         }
+        super::account_tests::open(&mut h, "모델");
+        assert_eq!(spots(&h), before, "펼침 {size:?}");
+        click(&mut h, "내 모델 · 집 서버");
+        assert_eq!(spots(&h), before, "내 모델 {size:?}");
     }
 }
 

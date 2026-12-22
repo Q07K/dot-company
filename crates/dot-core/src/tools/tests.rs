@@ -62,7 +62,6 @@ fn chosen_model_program_and_rule_are_used() {
         codex: setup,
         ..Tools::default()
     };
-    let has = |l: &Launch, pair: [&str; 2]| l.argv.windows(2).any(|w| w == pair);
     let l = launch(&t, &ssuk(ToolId::Claude, None));
     assert_eq!(l.argv[0], r"D:\bin\it.exe");
     assert!(has(&l, ["--model", "opus"]) && has(&l, ["--permission-mode", "manual"]));
@@ -70,6 +69,61 @@ fn chosen_model_program_and_rule_are_used() {
     assert_eq!(l.argv[0], r"D:\bin\it.exe");
     assert!(has(&l, ["-m", "opus"]) && has(&l, ["--ask-for-approval", "on-request"]));
     assert!(has(&l, ["--sandbox", "read-only"]));
+}
+
+fn has(l: &Launch, pair: [&str; 2]) -> bool {
+    l.argv.windows(2).any(|w| w == pair)
+}
+
+#[test]
+fn chosen_model_and_effort_of_an_employee_are_used() {
+    let setup = Setup {
+        model: Some("tool-model".into()),
+        ..Setup::default()
+    };
+    let t = Tools {
+        claude: setup.clone(),
+        codex: setup,
+        ..Tools::default()
+    };
+    let work = |tool| {
+        let mut e = ssuk(tool, None);
+        (e.engine, e.effort) = (Some("mine".into()), Some("xhigh".into()));
+        launch(&t, &e)
+    };
+    let l = work(ToolId::Claude);
+    assert!(has(&l, ["--model", "mine"]) && has(&l, ["--effort", "xhigh"]));
+    // 도구실에서 정한 모델보다 직원의 것이 앞섬
+    assert!(!l.argv.contains(&"tool-model".to_string()));
+    let l = work(ToolId::Codex);
+    assert!(has(&l, ["-m", "mine"]));
+    assert!(has(&l, ["-c", r#"model_reasoning_effort="xhigh""#]));
+    assert!(!l.argv.contains(&"tool-model".to_string()));
+}
+
+#[test]
+fn effort_is_left_to_the_tool_when_not_chosen() {
+    for tool in [ToolId::Claude, ToolId::Codex] {
+        let argv = launch(&Tools::default(), &ssuk(tool, None)).argv;
+        assert!(!argv.iter().any(|a| a.contains("effort")), "{argv:?}");
+    }
+}
+
+/// 내 모델이 무엇을 받는지 모르므로 도구의 모델에서 고른 것을 넘기지 않음.
+#[test]
+fn local_model_gets_no_model_or_effort_of_the_tool() {
+    let m = local();
+    let t = Tools {
+        models: vec![m.clone()],
+        ..Tools::default()
+    };
+    for tool in [ToolId::Claude, ToolId::Codex] {
+        let mut e = ssuk(tool, Some(&m.id));
+        (e.engine, e.effort) = (Some("mine".into()), Some("max".into()));
+        let argv = launch(&t, &e).argv;
+        let leaks = |a: &String| a == "mine" || a.contains("effort");
+        assert!(!argv.iter().any(leaks), "{argv:?}");
+    }
 }
 
 #[test]
@@ -192,6 +246,60 @@ impl Probe for FakeProbe {
             None => Err("연결하지 못했어요".into()),
         }
     }
+    async fn talk(&self, _: &Path, _: &[&str], _: &[&str], _: &mut dyn Talk) {}
+}
+
+/// 답할 때마다 한 줄 더 말하고, 셋을 들으면 끝냄.
+struct Echo(Vec<String>);
+
+impl Talk for Echo {
+    fn open(&mut self) -> Vec<String> {
+        vec!["하나".into()]
+    }
+    fn hear(&mut self, line: &str) -> Vec<String> {
+        self.0.push(line.into());
+        vec![format!("다음 {}", self.0.len())]
+    }
+    fn is_done(&self) -> bool {
+        self.0.len() == 3
+    }
+}
+
+/// 진짜 프로그램과 한글로 말을 주고받음. `sort`가 아니라 말마다 답하는 것이 필요해 PowerShell을 씀.
+#[tokio::test]
+async fn talk_goes_line_by_line_and_ends() {
+    let shell = ThisPc.find("powershell").unwrap();
+    let echo = "[Console]::InputEncoding=[Text.UTF8Encoding]::new(); [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); while($null -ne ($l=[Console]::In.ReadLine())){ [Console]::Out.WriteLine(\"<$l>\") }";
+    let mut t = Echo(vec![]);
+    ThisPc
+        .talk(&shell, &["-NoProfile", "-Command", echo], &[], &mut t)
+        .await;
+    assert_eq!(t.0, ["<하나>", "<다음 1>", "<다음 2>"]);
+}
+
+#[tokio::test]
+async fn talk_with_a_program_that_leaves_at_once_ends() {
+    let shell = ThisPc.find("cmd").unwrap();
+    let mut t = Echo(vec![]);
+    ThisPc.talk(&shell, &["/c", "exit"], &[], &mut t).await;
+    assert!(t.0.is_empty());
+    ThisPc
+        .talk(Path::new("없는 프로그램"), &[], &[], &mut t)
+        .await;
+    assert!(t.0.is_empty());
+}
+
+#[tokio::test]
+async fn talk_can_leave_out_a_variable() {
+    let shell = ThisPc.find("powershell").unwrap();
+    let show = "while($null -ne [Console]::In.ReadLine()){ [Console]::Out.WriteLine([bool]$env:SystemDrive) }";
+    let args = ["-NoProfile", "-Command", show];
+    let (mut with, mut without) = (Echo(vec![]), Echo(vec![]));
+    tokio::join!(
+        ThisPc.talk(&shell, &args, &[], &mut with),
+        ThisPc.talk(&shell, &args, &["SystemDrive"], &mut without),
+    );
+    assert_eq!((&*with.0[0], &*without.0[0]), ("True", "False"));
 }
 
 #[tokio::test]

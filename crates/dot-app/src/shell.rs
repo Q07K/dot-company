@@ -699,7 +699,7 @@ impl Shell {
             });
         });
         ui.add_space(8.0);
-        let trouble = tools_view::choose(ui, tools, &mut p.tool, &mut p.model);
+        let trouble = tools_view::choose(ui, tools, p);
         ui.add_space(4.0);
         let ready = !p.name.trim().is_empty() && !p.role.trim().is_empty() && trouble.is_none();
         let hired = ui.horizontal(|ui| {
@@ -1178,7 +1178,9 @@ fn dialog(
             body(ui, keep);
         });
     // 쓰던 것을 잃지 않게 바깥을 눌러서는 닫히지 않음
-    if ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) && shown.is_top_modal {
+    let escape = ui.input(|i| i.key_pressed(eframe::egui::Key::Escape));
+    // 목록이 펼쳐져 있으면 목록만 닫음
+    if escape && shown.is_top_modal && !shown.any_popup_open {
         *keep = false;
     }
 }
@@ -1210,6 +1212,9 @@ fn pick_folder(ctx: eframe::egui::Context) -> Receiver<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod account_tests;
 
 #[cfg(test)]
 mod inbox_tests;
