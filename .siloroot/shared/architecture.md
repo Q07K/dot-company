@@ -30,6 +30,7 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 | `office_view.rs`, `art.rs` | 사무실과 그 안의 직원, 픽셀 그림 |
 | `theme.rs` | 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
 | `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
+| `inbox_view.rs` | 결재함. 나를 기다리는 일을 모으는 `papers`는 목록과 위 띠의 수도 씀 |
 | `room_view.rs` | 회의실: 소집, 회의, 검토 보고서 |
 | `tools_view.rs` | 도구실: 도구, 모델, 앱 안 터미널. 채용할 때 도구 고르기 |
 | `tool_screen.rs`, `keys.rs` | 도구 화면 그리기, 키 입력 보내기 |
@@ -59,5 +60,6 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 - 로컬 모델의 환경 변수: 로그인 토큰이 새지 않는지 가짜 서버로 다시 확인. `shared/design/local-models.md`
 - 훅 종류나 내용: `claude.rs`, `chat.rs`, `shared/design/employee-chat.md`
 - herdr-core 판올림: `herdr.rs`, `shared/design/herdr-core-api.md`
-- 결재 버튼: 사람이 누르지 않은 허용이 나가지 않는지 `chat_view/tests.rs`로 확인
+- 결재 버튼: 사람이 누르지 않은 허용이 나가지 않는지 `chat_view/tests.rs`와 `shell/inbox_tests.rs`로 확인
+- 기다리는 까닭: `company.rs`의 `waits` 한 곳에서 정함. 목록, 결재함, 층의 수가 모두 따름
 - 화면: `shots` 시험이 그림 파일을 만듦. 눈으로 확인

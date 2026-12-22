@@ -371,3 +371,29 @@ pub(super) fn draw(dir: &std::path::Path) {
         }
     }
 }
+
+/// 마우스를 움직이지 않고 "거절"과 "이대로 거절"을 이어서 누름.
+#[test]
+fn denying_twice_without_moving_the_mouse_answers() {
+    let (view, asks) = asking(&["민트"]);
+    let mut h = inbox(view);
+    let pos = h
+        .get_by_role_and_label(Role::Button, "거절")
+        .rect()
+        .center();
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos,
+                button: eframe::egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(8);
+    }
+    assert_eq!(answers(&h), [(asks[0], Answer::Deny { message: None })]);
+}
