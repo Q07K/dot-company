@@ -14,15 +14,11 @@ created: 2026-12-22
 
 | 기능 | 요구사항 | 상태 |
 | --- | --- | --- |
-| 첫 버전: 직원을 뽑고 일을 맡기는 회사 | `shared/requirements/first-version.md` | 진행 중. 층, 채팅(`shared/plans/01-floors-and-chat.md`), 픽셀 사무실, 전체 공지, 회의실, 도구실, 결재함을 만듦. 다음은 인사팀 |
+| 첫 버전: 직원을 뽑고 일을 맡기는 회사 | `shared/requirements/first-version.md` | 진행 중. 층, 채팅(`shared/plans/01-floors-and-chat.md`), 픽셀 사무실, 전체 공지, 회의실, 도구실, 결재함, 인사팀, 테마, 업무 보고서를 만듦. 남은 것은 첫 실행 안내와 채팅의 `/` 명령 목록 |
 
 ## 다음
 
-곧 시작한다.
-
-| 기능 | 아이디어 |
-| --- | --- |
-| 회사마다 다른 테마 | `shared/ideas/themes.md` |
+곧 시작한다. 지금은 없음.
 
 ## 나중
 

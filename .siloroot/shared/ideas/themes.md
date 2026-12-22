@@ -1,6 +1,6 @@
 ---
 type: idea
-status: 아이디어
+status: 완료
 created: 2026-12-22
 related: [shared/design/themes.md, shared/design/office-screen.md, shared/design/floors.md, shared/conventions/screen-parts.md]
 tags: [테마, 화면]
@@ -23,7 +23,6 @@ tags: [테마, 화면]
 - 허용과 거절, 경고는 어떤 테마에서도 구분되어야 함
 - 테마가 바뀌어도 자리와 크기는 그대로임
 
-## 아직 정하지 않은 것
+## 결과
 
-- 테마 파일의 꼴
-- 그림을 누가 만드는지. 이미 연결한 도구(Claude Code 등)에게 맡기는 것을 먼저 생각함
+- 만듦(2026-12-22). 지금 모습은 `shared/design/themes.md`, 정한 까닭은 `shared/decisions/themes-per-company.md`에 있음
