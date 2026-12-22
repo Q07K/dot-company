@@ -4,12 +4,13 @@ use crate::{
     art,
     chat_view::{bubble, compose, presence},
     office_view::portrait,
-    theme::{self, CARD, GREEN, INK, MUTED, PAPER, RED, SAND, SHADE, small},
+    theme::{self, CARD, GREEN, INK, MUTED, PAPER, RED, SAND, SHADE, Tint, small},
 };
 use dot_core::{
     company::{Chair, Desk, Order, Presence, View},
     employee::EmployeeId,
     meeting::{Line, Meeting, PARTS, Pause, Report, SEATS, Stage},
+    themes::Theme,
 };
 use eframe::egui::{
     Align, Color32, Frame, Label, Layout, Margin, Panel, Pos2, Rect, ScrollArea, Sense, TextEdit,
@@ -30,8 +31,8 @@ pub enum RoomAction {
     Leave,
 }
 
-/// 회의실 그림을 정하는 것: 너비, 얼굴, 말하는 사람.
-type Picture = (i32, Vec<usize>, Option<usize>);
+/// 회의실 그림을 정하는 것: 테마, 너비, 얼굴, 말하는 사람.
+type Picture = (Arc<Theme>, i32, Vec<usize>, Option<usize>);
 
 /// 한 층의 회의실에서 쓰던 것.
 pub struct Room {
@@ -91,7 +92,7 @@ fn look(view: &View, id: &EmployeeId) -> usize {
 
 fn head(ui: &mut Ui, title: &str, under: &str, action: &mut RoomAction) {
     let bar = Frame::new()
-        .fill(PAPER)
+        .fill(PAPER.into())
         .inner_margin(Margin::symmetric(16, 12));
     let shown = Panel::top("room head")
         .show_separator_line(false)
@@ -114,7 +115,7 @@ fn head(ui: &mut Ui, title: &str, under: &str, action: &mut RoomAction) {
 
 fn foot(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     let bar = Frame::new()
-        .fill(SHADE)
+        .fill(SHADE.into())
         .inner_margin(Margin::symmetric(16, 12));
     let shown = Panel::bottom("room foot")
         .show_separator_line(false)
@@ -130,7 +131,7 @@ fn edge(ui: &Ui, y: f32) {
 
 fn page(ui: &mut Ui, id: &str, bottom: bool, body: impl FnOnce(&mut Ui)) {
     let inside = Frame::new()
-        .fill(PAPER)
+        .fill(PAPER.into())
         .inner_margin(Margin::symmetric(16, 0));
     inside.show(ui, |ui| {
         ui.set_min_size(ui.available_size());
@@ -285,7 +286,7 @@ fn talking(ui: &mut Ui, view: &View, m: &Meeting, r: &mut Room) -> RoomAction {
     foot(ui, |ui| controls(ui, m, desk, r, &mut action));
     let looks: Vec<_> = m.people.iter().map(|p| look(view, &p.id)).collect();
     let talks = m.people.iter().position(|p| m.busy() == Some(&p.id));
-    let above = Frame::new().fill(PAPER).inner_margin(Margin {
+    let above = Frame::new().fill(PAPER.into()).inner_margin(Margin {
         top: 12,
         ..Margin::symmetric(16, 4)
     });
@@ -320,7 +321,7 @@ fn line(ui: &mut Ui, view: &View, m: &Meeting, l: &Line) {
 }
 
 /// 누구를 기다리는지 한 줄. 멈췄으면 빨간 글.
-fn now(m: &Meeting, desk: Option<&Desk>) -> (String, Color32) {
+fn now(m: &Meeting, desk: Option<&Desk>) -> (String, Tint) {
     let name = desk.map_or("", |d| d.employee.name.as_str());
     match (&m.pause, desk) {
         (Some(Pause::Trouble(why)), _) => (why.clone(), RED),
@@ -404,9 +405,9 @@ fn picture(ui: &mut Ui, looks: Vec<usize>, talks: Option<usize>, r: &mut Room) {
     let wide = ((ui.available_width() - 2.0 * edge) / SCALE)
         .floor()
         .max(1.0);
-    let key = (wide as i32, looks, talks);
+    let key = (theme::worn(), wide as i32, looks, talks);
     if r.picture.as_ref().is_none_or(|(k, _)| *k != key) {
-        let image = art::meeting(key.0, &key.1, key.2);
+        let image = art::meeting(&key.0, key.1, &key.2, key.3);
         let t = ui
             .ctx()
             .load_texture("meeting", image, TextureOptions::NEAREST);

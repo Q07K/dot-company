@@ -2,6 +2,7 @@ use super::*;
 
 fn scene(people: Vec<Person>) -> Scene {
     Scene {
+        theme: dot_core::themes::base(),
         size: PLAN,
         cut: 0,
         people,
@@ -60,7 +61,9 @@ fn odd_sizes_are_drawn() {
 
 #[test]
 fn first_twelve_faces_are_different() {
-    let faces: Vec<_> = (0..12).map(|n| face(n).pixels().to_vec()).collect();
+    let faces: Vec<_> = (0..12)
+        .map(|n| face(&dot_core::themes::base(), n).pixels().to_vec())
+        .collect();
     for (n, f) in faces.iter().enumerate() {
         assert!(!faces[..n].contains(f), "{n}");
     }

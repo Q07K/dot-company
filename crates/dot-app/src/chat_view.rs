@@ -91,11 +91,11 @@ pub fn chat(
     let bar = Frame::new().inner_margin(Margin::symmetric(16, 12));
     let head = Panel::top("chat header")
         .show_separator_line(false)
-        .frame(bar.fill(PAPER))
+        .frame(bar.fill(PAPER.into()))
         .show(ui, |ui| header(ui, desk, large, talk, &mut action));
     let foot = Panel::bottom("chat input")
         .show_separator_line(false)
-        .frame(bar.fill(SHADE))
+        .frame(bar.fill(SHADE.into()))
         .show(ui, |ui| input(ui, draft, desk, talk, &mut action));
     let mut lines = vec![head.response.rect.bottom(), foot.response.rect.top()];
     if let ScreenWish::Open { why } = desk.screen {
@@ -105,12 +105,12 @@ pub fn chat(
         let tool = Panel::bottom("tool screen")
             .exact_size(tall)
             .show_separator_line(false)
-            .frame(bar.fill(SHADE))
+            .frame(bar.fill(SHADE.into()))
             .show(ui, |ui| tool(ui, why, grab, screen, &mut action));
         lines.push(tool.response.rect.top());
     }
     Frame::new()
-        .fill(PAPER)
+        .fill(PAPER.into())
         .inner_margin(Margin::symmetric(16, 0))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
@@ -123,7 +123,7 @@ pub fn chat(
     action
 }
 
-pub fn presence(p: &Presence) -> (&'static str, eframe::egui::Color32) {
+pub fn presence(p: &Presence) -> (&'static str, theme::Tint) {
     match p {
         Presence::Out => ("퇴근", STONE),
         Presence::Starting => ("출근하는 중", SAND),
@@ -330,7 +330,10 @@ pub fn bubble(ui: &mut Ui, text: &str, face: Option<usize>) {
     const EDGE: f32 = 30.0;
     let font = TextStyle::Body.resolve(ui.style());
     let widest = ui.available_width() * 0.85 - EDGE;
-    let size = ui.painter().layout(text.into(), font, INK, widest).size();
+    let size = ui
+        .painter()
+        .layout(text.into(), font, INK.into(), widest)
+        .size();
     let fill = if mine { MINE } else { CARD };
     ui.horizontal_top(|ui| {
         match face {
@@ -430,7 +433,10 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
         &hint,
         "보내기",
     );
-    ui.label(small("Enter 보내기 · Shift+Enter 줄바꿈").color(INK.gamma_multiply(0.6)));
+    ui.label(
+        small("Enter 보내기 · Shift+Enter 줄바꿈")
+            .color(eframe::egui::Color32::from(INK).gamma_multiply(0.6)),
+    );
     if let Some(text) = said {
         talk.trouble = None;
         *action = ChatAction::Say(text);
@@ -455,9 +461,11 @@ pub fn compose(
         const SEND: f32 = 76.0;
         let wide = ui.available_width() - SEND;
         let font = TextStyle::Body.resolve(ui.style());
-        let text = ui.painter().layout(draft.clone(), font, INK, wide - 20.0);
+        let text = ui
+            .painter()
+            .layout(draft.clone(), font, INK.into(), wide - 20.0);
         let tall = (text.size().y + 18.0).min(140.0);
-        let edge = Frame::new().fill(CARD).stroke(theme::line());
+        let edge = Frame::new().fill(CARD.into()).stroke(theme::line());
         edge.show(ui, |ui| {
             ui.set_width(wide);
             // 테두리는 바깥 칸이 그림

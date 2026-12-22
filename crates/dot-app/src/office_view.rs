@@ -2,12 +2,13 @@
 
 use crate::{
     art::{self, Person, Place, Scene},
-    theme::{self, CARD, INK, MIST, RED, small},
+    theme::{self, AWAY, CARD, INK, RED, Tint, small},
 };
 use dot_core::{
     chat::Item,
     company::{Desk, Presence, Wait},
     meeting::Meeting,
+    themes::{LOOKS, Theme},
 };
 use eframe::egui::{
     Align2, Color32, CursorIcon, FontId, Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind,
@@ -16,6 +17,7 @@ use eframe::egui::{
     style::ScrollAnimation,
     vec2,
 };
+use std::sync::Arc;
 
 /// 픽셀 그림은 정수배로만 키움.
 const SCALE: f32 = 2.0;
@@ -116,6 +118,7 @@ impl Office {
         let (wide, tall) = (area.x.ceil() as i32, area.y.ceil() as i32);
         let cut = (art::PLAN.1 - tall).clamp(0, CUT);
         let scene = Scene {
+            theme: theme::worn(),
             size: (wide.max(art::PLAN.0), tall.max(art::PLAN.1 - CUT)),
             cut,
             people,
@@ -353,7 +356,7 @@ fn people(
         if r.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let color = if place.is_some() { CARD } else { MIST };
+        let color = if place.is_some() { CARD } else { AWAY };
         let under = pos2(spot.center().x, spot.bottom() + 3.0);
         name_under(ui, under, &d.employee.name, color);
     }
@@ -379,7 +382,8 @@ fn people(
     clicked
 }
 
-fn tag(ui: &Ui, at: Pos2, text: &str, color: Color32) {
+fn tag(ui: &Ui, at: Pos2, text: &str, color: Tint) {
+    let color = Color32::from(color);
     let font = FontId::proportional(theme::SMALL);
     let text = ui.painter().layout_no_wrap(text.into(), font, color);
     let rect = Rect::from_min_size(at.round(), text.size() + vec2(12.0, 4.0));
@@ -387,10 +391,12 @@ fn tag(ui: &Ui, at: Pos2, text: &str, color: Color32) {
     ui.painter().galley(rect.min + vec2(6.0, 2.0), text, color);
 }
 
-fn name_under(ui: &Ui, top: Pos2, name: &str, color: Color32) {
+fn name_under(ui: &Ui, top: Pos2, name: &str, color: Tint) {
     let name: String = name.chars().take(12).collect();
     let font = FontId::proportional(theme::SMALL);
-    let wide = ui.painter().layout_no_wrap(name.clone(), font, color);
+    let wide = ui
+        .painter()
+        .layout_no_wrap(name.clone(), font, color.into());
     let left = top.x - (wide.size().x + 12.0) / 2.0;
     tag(ui, pos2(left, top.y), &name, color);
 }
@@ -398,6 +404,7 @@ fn name_under(ui: &Ui, top: Pos2, name: &str, color: Color32) {
 /// `tip`을 가리키는 말풍선.
 fn bubble(ui: &Ui, tip: Pos2, text: &str, red: bool) {
     let (fill, color) = if red { (RED, CARD) } else { (CARD, INK) };
+    let color = Color32::from(color);
     let p = ui.painter();
     let font = FontId::proportional(theme::SMALL);
     let size = p.layout_no_wrap(text.into(), font.clone(), color).size() + vec2(24.0, 14.0);
@@ -419,16 +426,17 @@ fn bubble(ui: &Ui, tip: Pos2, text: &str, red: bool) {
     );
 }
 
-/// 얼굴 사진. 한 번 만든 그림을 다시 씀.
+/// 얼굴 사진. 테마마다 한 번 만든 그림을 다시 씀.
 pub fn portrait(ui: &mut Ui, look: usize, scale: f32) {
-    let key = eframe::egui::Id::unique(("face", look % 12));
-    let old = ui.data(|d| d.get_temp::<TextureHandle>(key));
-    let texture = old.unwrap_or_else(|| {
-        let t = ui
-            .ctx()
-            .load_texture("face", art::face(look), TextureOptions::NEAREST);
-        ui.data_mut(|d| d.insert_temp(key, t.clone()));
-        t
+    let theme = theme::worn();
+    let key = eframe::egui::Id::unique(("face", look % LOOKS));
+    let old = ui.data(|d| d.get_temp::<(Arc<Theme>, TextureHandle)>(key));
+    let old = old.filter(|(t, _)| *t == theme);
+    let (_, texture) = old.unwrap_or_else(|| {
+        let face = art::face(&theme, look);
+        let t = ui.ctx().load_texture("face", face, TextureOptions::NEAREST);
+        ui.data_mut(|d| d.insert_temp(key, (theme.clone(), t.clone())));
+        (theme.clone(), t)
     });
     let size = vec2(18.0, 17.0) * scale;
     let (rect, _) = ui.allocate_exact_size(size + vec2(6.0, 6.0), Sense::hover());
@@ -461,6 +469,6 @@ pub fn reason(d: &Desk, w: Wait) -> (&'static str, String) {
 }
 
 /// 한 줄로 자른 작은 글.
-pub fn one_line(ui: &mut Ui, text: &str, color: Color32) {
+pub fn one_line(ui: &mut Ui, text: &str, color: Tint) {
     ui.add(eframe::egui::Label::new(small(text).color(color)).truncate());
 }

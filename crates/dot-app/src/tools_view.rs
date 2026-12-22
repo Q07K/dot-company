@@ -3,7 +3,7 @@
 use crate::{
     chat_view,
     office_view::portrait,
-    theme::{self, CARD, GREEN, INK, MINE, MUTED, NIGHT, RED, SAND, SHADE, YELLOW, small},
+    theme::{self, CARD, GREEN, INK, MINE, MUTED, NIGHT, RED, SAND, SHADE, Tint, YELLOW, small},
     tool_screen::ToolScreen,
 };
 use dot_core::{
@@ -11,8 +11,8 @@ use dot_core::{
     tools::{Fit, LocalModel, Setup, ToolId, ToolOrder, ToolState},
 };
 use eframe::egui::{
-    Align, Align2, Color32, Label, Layout, Margin, Panel, Rect, Role, ScrollArea, Sense, Stroke,
-    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, Label, Layout, Margin, Panel, Rect, Role, ScrollArea, Sense, Stroke, TextEdit,
+    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use std::{
     path::PathBuf,
@@ -295,7 +295,7 @@ fn right<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// 도구의 두 글자와 색.
-fn face(t: &ToolId) -> (&'static str, Color32) {
+fn face(t: &ToolId) -> (&'static str, Tint) {
     match t {
         ToolId::Claude => ("CC", theme::BRICK),
         ToolId::Codex => ("CX", theme::BLUE),
@@ -303,23 +303,29 @@ fn face(t: &ToolId) -> (&'static str, Color32) {
     }
 }
 
-fn icon(ui: &mut Ui, (word, fill): (&str, Color32), size: f32) {
+fn icon(ui: &mut Ui, (word, fill): (&str, Tint), size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 0.0, INK);
     p.rect_filled(rect.shrink(3.0), 0.0, fill);
     let times = if size > 50.0 { 2.0 } else { 1.0 };
     let font = theme::thick_font(theme::SMALL * times);
-    p.text(rect.center(), Align2::CENTER_CENTER, word, font, CARD);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        word,
+        font,
+        CARD.into(),
+    );
 }
 
 /// 왼쪽의 한 줄. 누르면 true.
 fn row(
     ui: &mut Ui,
-    face: (&str, Color32),
+    face: (&str, Tint),
     name: &str,
     sub: &str,
-    tag: Option<(&str, Color32)>,
+    tag: Option<(&str, Tint)>,
     on: bool,
 ) -> bool {
     let size = vec2(ui.available_width(), 62.0);
@@ -359,7 +365,7 @@ fn row(
 
 // ---------------------------------------------------------------- 오른쪽: 도구
 
-fn head(ui: &mut Ui, face: (&str, Color32), name: &str, sub: &str, end: impl FnOnce(&mut Ui)) {
+fn head(ui: &mut Ui, face: (&str, Tint), name: &str, sub: &str, end: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         icon(ui, face, 62.0);
         right(ui, |ui| {
@@ -382,7 +388,7 @@ fn thin(ui: &mut Ui) {
 /// 확인한 것 한 줄.
 fn fact(
     ui: &mut Ui,
-    (word, fill): (&str, Color32),
+    (word, fill): (&str, Tint),
     name: &str,
     text: &str,
     end: impl FnOnce(&mut Ui),
@@ -446,10 +452,10 @@ fn tool(ui: &mut Ui, v: &ToolsView, t: &ToolId, r: &mut ToolRoom, out: &mut Vec<
     }
     ui.label(theme::bold("연결 확인").color(MUTED));
     let nothing = |_: &mut Ui| {};
-    const LATER: (&str, Color32) = ("확인 전", SAND);
-    const OK: (&str, Color32) = ("됨", MINE);
-    const NEED: (&str, Color32) = ("필요", RED);
-    const TIP: (&str, Color32) = ("안내", SAND);
+    const LATER: (&str, Tint) = ("확인 전", SAND);
+    const OK: (&str, Tint) = ("됨", MINE);
+    const NEED: (&str, Tint) = ("필요", RED);
+    const TIP: (&str, Tint) = ("안내", SAND);
     let path = s.program.as_ref().map(|p| p.display().to_string());
     let (tag, text) = match &path {
         _ if state.is_none() => (LATER, "확인하는 중이에요"),

@@ -1,38 +1,72 @@
 //! 색, 글꼴, 네모난 단추와 칸.
+//!
+//! 색의 이름은 여기서 정하고, 무슨 색인지는 지금 입은 테마가 정함.
 
+use dot_core::themes::{self, Dot, Part, Rgb, Slot, Theme};
 use eframe::egui::{
     self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
-    Galley, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Theme,
-    Ui, UiBuilder, WidgetInfo, style::ScrollStyle, vec2,
+    Galley, Id, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Style,
+    TextStyle, Ui, UiBuilder, WidgetInfo, style::ScrollStyle, vec2,
 };
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 
-pub const INK: Color32 = Color32::from_rgb(0x2a, 0x24, 0x33);
-pub const PAPER: Color32 = Color32::from_rgb(0xf4, 0xec, 0xd8);
-pub const SHADE: Color32 = Color32::from_rgb(0xe8, 0xdc, 0xc0);
-pub const CARD: Color32 = Color32::from_rgb(0xff, 0xfa, 0xf0);
-pub const MUTED: Color32 = Color32::from_rgb(0x6f, 0x64, 0x5a);
-pub const RED: Color32 = Color32::from_rgb(0xc8, 0x40, 0x2f);
-pub const GREEN: Color32 = Color32::from_rgb(0x2f, 0x7d, 0x69);
-pub const YELLOW: Color32 = Color32::from_rgb(0xb9, 0x80, 0x22);
-pub const MINE: Color32 = Color32::from_rgb(0xcf, 0xe8, 0xd8);
-pub const REMOVED: Color32 = Color32::from_rgb(0xf4, 0xcd, 0xc3);
-pub const NIGHT: Color32 = Color32::from_rgb(0x1d, 0x2b, 0x30);
+/// 색의 자리. 그릴 때 지금 테마의 색이 됨.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tint(Slot);
+
+pub const INK: Tint = Tint(Slot::Ink);
+pub const PAPER: Tint = Tint(Slot::Paper);
+pub const SHADE: Tint = Tint(Slot::Shade);
+pub const CARD: Tint = Tint(Slot::Card);
+pub const MUTED: Tint = Tint(Slot::Muted);
+pub const RED: Tint = Tint(Slot::Red);
+pub const GREEN: Tint = Tint(Slot::Green);
+pub const YELLOW: Tint = Tint(Slot::Yellow);
+pub const MINE: Tint = Tint(Slot::Mine);
+pub const REMOVED: Tint = Tint(Slot::Removed);
+/// 맨 위의 띠.
+pub const NIGHT: Tint = Tint(Slot::Night);
 /// 층 이름이 있는 띠.
-pub const TEAL: Color32 = Color32::from_rgb(0x3f, 0x5f, 0x66);
+pub const TEAL: Tint = Tint(Slot::Teal);
+/// 어두운 띠 위의 글.
+pub const BRIGHT: Tint = Tint(Slot::Bright);
 /// 어두운 띠 위의 덜 중요한 글.
-pub const MIST: Color32 = Color32::from_rgb(0xb4, 0xc4, 0xbf);
+pub const MIST: Tint = Tint(Slot::Mist);
+/// 퇴근한 직원의 이름표.
+pub const AWAY: Tint = Tint(Slot::Away);
+/// 이름의 점, 글을 고른 바탕.
+pub const GOLD: Tint = Tint(Slot::Gold);
 /// 도구의 네모.
-pub const BRICK: Color32 = Color32::from_rgb(0xb8, 0x64, 0x4a);
-pub const BLUE: Color32 = Color32::from_rgb(0x41, 0x5f, 0x8f);
+pub const BRICK: Tint = Tint(Slot::Brick);
+pub const BLUE: Tint = Tint(Slot::Blue);
 /// 종이 위의 가는 줄과 짙은 그늘.
-pub const EDGE: Color32 = Color32::from_rgb(0xcb, 0xbb, 0x97);
+pub const EDGE: Tint = Tint(Slot::Edge);
 /// 책상 위.
-pub const WOOD: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x3c);
+pub const WOOD: Tint = Tint(Slot::Wood);
 /// 고른 것, 새 소식.
-pub const SAND: Color32 = Color32::from_rgb(0xf3, 0xd9, 0xa0);
+pub const SAND: Tint = Tint(Slot::Sand);
 /// 쉬거나 없는 것.
-pub const STONE: Color32 = Color32::from_rgb(0xe3, 0xdd, 0xcf);
+pub const STONE: Tint = Tint(Slot::Stone);
+
+thread_local! {
+    /// 지금 입은 테마. 화면은 한 스레드에서만 그림.
+    static WORN: RefCell<Arc<Theme>> = RefCell::new(themes::base());
+}
+
+/// 지금 입은 테마. 그림을 만들 때 씀.
+pub fn worn() -> Arc<Theme> {
+    WORN.with(|w| w.borrow().clone())
+}
+
+pub fn paint([r, g, b]: Rgb) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+impl From<Tint> for Color32 {
+    fn from(t: Tint) -> Self {
+        paint(WORN.with(|w| w.borrow().screen(t.0)))
+    }
+}
 
 pub const SMALL: f32 = 13.0;
 pub const BODY: f32 = 15.0;
@@ -75,7 +109,7 @@ pub fn set(ctx: &Context) {
     m.splice(0..0, mono);
     ctx.set_fonts(f);
 
-    ctx.set_theme(Theme::Light);
+    ctx.set_theme(egui::Theme::Light);
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Small, FontId::proportional(SMALL)),
@@ -100,33 +134,55 @@ pub fn set(ctx: &Context) {
             ..ScrollStyle::floating()
         };
         s.spacing.button_padding = vec2(10.0, 7.0);
-        let v = &mut s.visuals;
-        v.override_text_color = Some(INK);
-        v.panel_fill = PAPER;
-        v.extreme_bg_color = CARD;
-        v.text_cursor.stroke = Stroke::new(2.0, INK);
-        v.selection.bg_fill = Color32::from_rgb(0xe0, 0xa6, 0x3a);
-        v.selection.stroke = Stroke::new(LINE, INK);
-        v.widgets.noninteractive.bg_stroke = Stroke::new(2.0, SHADE);
         for w in [
-            &mut v.widgets.noninteractive,
-            &mut v.widgets.inactive,
-            &mut v.widgets.hovered,
-            &mut v.widgets.active,
-            &mut v.widgets.open,
+            &mut s.visuals.widgets.noninteractive,
+            &mut s.visuals.widgets.inactive,
+            &mut s.visuals.widgets.hovered,
+            &mut s.visuals.widgets.active,
+            &mut s.visuals.widgets.open,
         ] {
             w.corner_radius = CornerRadius::ZERO;
             w.expansion = 0.0;
         }
-        for w in [
-            &mut v.widgets.inactive,
-            &mut v.widgets.hovered,
-            &mut v.widgets.active,
-            &mut v.widgets.open,
-        ] {
-            w.bg_stroke = Stroke::new(LINE, INK);
-        }
+        color(s);
     });
+    ctx.data_mut(|d| d.insert_temp(worn_id(), worn()));
+}
+
+fn worn_id() -> Id {
+    Id::unique("worn theme")
+}
+
+/// 테마를 입음. 화면을 그리기 전에 부름. 색과 그림만 바뀌고 자리와 크기는 그대로임.
+pub fn wear(ui: &mut Ui, theme: &Arc<Theme>) {
+    WORN.with(|w| w.replace(theme.clone()));
+    let old = ui.data(|d| d.get_temp::<Arc<Theme>>(worn_id()));
+    if old.as_ref() == Some(theme) {
+        return;
+    }
+    ui.ctx().all_styles_mut(color);
+    ui.data_mut(|d| d.insert_temp(worn_id(), theme.clone()));
+    ui.reset_style();
+}
+
+/// egui가 스스로 칠하는 색.
+fn color(s: &mut Style) {
+    let v = &mut s.visuals;
+    v.override_text_color = Some(INK.into());
+    v.panel_fill = PAPER.into();
+    v.extreme_bg_color = CARD.into();
+    v.text_cursor.stroke = Stroke::new(2.0, INK);
+    v.selection.bg_fill = GOLD.into();
+    v.selection.stroke = Stroke::new(LINE, INK);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(2.0, SHADE);
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.bg_stroke = Stroke::new(LINE, INK);
+    }
 }
 
 /// 스크롤 막대의 자리.
@@ -141,9 +197,9 @@ pub fn line() -> Stroke {
     Stroke::new(LINE, INK)
 }
 
-pub fn boxed(fill: Color32) -> Frame {
+pub fn boxed(fill: Tint) -> Frame {
     Frame::new()
-        .fill(fill)
+        .fill(fill.into())
         .stroke(line())
         .inner_margin(Margin::symmetric(12, 9))
 }
@@ -160,16 +216,16 @@ pub fn background(ui: &Ui) {
 }
 
 /// `fill`이 짙으면 밝은 글자를 씀.
-pub fn button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
+pub fn button(ui: &mut Ui, text: &str, fill: Tint) -> Response {
     button_with(ui, text, fill, Sense::click())
 }
 
 /// 마우스로만 누를 수 있음. 키보드로 옮겨 가거나 눌리지 않음.
-pub fn mouse_button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
+pub fn mouse_button(ui: &mut Ui, text: &str, fill: Tint) -> Response {
     button_with(ui, text, fill, Sense::CLICK)
 }
 
-fn button_with(ui: &mut Ui, text: &str, fill: Color32, sense: Sense) -> Response {
+fn button_with(ui: &mut Ui, text: &str, fill: Tint, sense: Sense) -> Response {
     let color = on(fill);
     // egui의 단추는 상태마다 크기가 달라져 옆과 아래를 밀어냄. 크기는 글로만 정함
     let font = FontId::proportional(SMALL);
@@ -181,7 +237,7 @@ fn button_with(ui: &mut Ui, text: &str, fill: Color32, sense: Sense) -> Response
 }
 
 /// 단추의 모습. 자리와 크기는 상태가 바뀌어도 같음.
-fn face(ui: &Ui, r: &Response, galley: Arc<Galley>, text: &str, fill: Color32) {
+fn face(ui: &Ui, r: &Response, galley: Arc<Galley>, text: &str, fill: Tint) {
     let (rect, color) = (r.rect, on(fill));
     r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     ui.painter().rect_filled(rect, 0.0, INK);
@@ -201,7 +257,7 @@ fn face(ui: &Ui, r: &Response, galley: Arc<Galley>, text: &str, fill: Color32) {
 }
 
 /// 정해진 자리를 다 쓰는 큰 단추. 마우스로만 누를 수 있음.
-pub fn large_button(ui: &mut Ui, rect: Rect, text: &str, fill: Color32) -> Response {
+pub fn large_button(ui: &mut Ui, rect: Rect, text: &str, fill: Tint) -> Response {
     let size = if rect.width() > 140.0 { 2.0 } else { 1.0 };
     let font = thick_font(SMALL * size);
     let galley = ui.painter().layout_no_wrap(text.into(), font, on(fill));
@@ -211,7 +267,7 @@ pub fn large_button(ui: &mut Ui, rect: Rect, text: &str, fill: Color32) -> Respo
 }
 
 /// 색 바탕의 짧은 표시.
-pub fn badge(ui: &mut Ui, text: &str, fill: Color32) {
+pub fn badge(ui: &mut Ui, text: &str, fill: Tint) {
     let font = FontId::proportional(SMALL);
     let galley = ui.painter().layout_no_wrap(text.into(), font, on(fill));
     let size = (galley.size() + vec2(16.0, 10.0)).ceil();
@@ -225,22 +281,28 @@ pub fn badge(ui: &mut Ui, text: &str, fill: Color32) {
 }
 
 /// 바탕 위에서 읽히는 글자색.
-fn on(fill: Color32) -> Color32 {
-    let dark = [RED, GREEN, INK, NIGHT, YELLOW, MUTED].contains(&fill);
-    if dark { CARD } else { INK }
+fn on(fill: Tint) -> Color32 {
+    let full = [RED, GREEN, INK, NIGHT, YELLOW, MUTED].contains(&fill);
+    if full { CARD.into() } else { INK.into() }
+}
+
+fn darker(a: Tint, b: Tint) -> Color32 {
+    let (a, b) = (Color32::from(a), Color32::from(b));
+    if a.intensity() <= b.intensity() { a } else { b }
 }
 
 /// 입체로 보이게 하는 그늘의 색.
-fn shade(fill: Color32) -> Color32 {
+fn shade(fill: Tint) -> Color32 {
     match fill {
-        CARD | PAPER => SHADE,
-        SHADE => EDGE,
-        _ => fill.lerp_to_gamma(INK, 0.3),
+        CARD | PAPER => SHADE.into(),
+        SHADE => EDGE.into(),
+        _ => Color32::from(fill).lerp_to_gamma(darker(INK, CARD), 0.3),
     }
 }
 
 /// 네모의 오른쪽과 아래에 그늘을 넣음. 누르고 있으면 반대쪽.
-fn bevel(ui: &Ui, r: Rect, wide: f32, color: Color32, down: bool) {
+fn bevel(ui: &Ui, r: Rect, wide: f32, color: impl Into<Color32>, down: bool) {
+    let color = color.into();
     let (a, b) = if down {
         let side = Rect::from_min_size(r.min, vec2(wide, r.height()));
         (side, Rect::from_min_size(r.min, vec2(r.width(), wide)))
@@ -261,8 +323,30 @@ pub fn sheet(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     ui.painter().rect_filled(r.shrink(LINE), 0.0, CARD);
     ui.painter().rect_filled(r.shrink(LINE + 2.0), 0.0, PAPER);
     bevel(ui, r.shrink(LINE), 4.0, SHADE, false);
+    corners(ui, r.shrink(LINE + 2.0));
     let inside = UiBuilder::new().max_rect(r.shrink(INSIDE));
     ui.scope_builder(inside, body);
+}
+
+/// 테마가 정한 장식을 네 모서리에 놓음. 글이 놓이는 자리에는 닿지 않음.
+fn corners(ui: &Ui, r: Rect) {
+    const DOT: f32 = 2.0;
+    let theme = worn();
+    let art = theme.art(Part::Corner);
+    let (w, _) = art.size;
+    for (n, dot) in art.px.iter().enumerate() {
+        let Dot::Color(c) = *dot else { continue };
+        let (x, y) = ((n as i32 % w) as f32 * DOT, (n as i32 / w) as f32 * DOT);
+        for (corner, x, y) in [
+            (r.left_top(), x, y),
+            (r.right_top(), -x - DOT, y),
+            (r.left_bottom(), x, -y - DOT),
+            (r.right_bottom(), -x - DOT, -y - DOT),
+        ] {
+            let spot = Rect::from_min_size(corner + vec2(x, y), egui::Vec2::splat(DOT));
+            ui.painter().rect_filled(spot, 0.0, paint(c));
+        }
+    }
 }
 
 pub fn thick_font(size: f32) -> FontId {
@@ -283,7 +367,7 @@ pub fn title(text: impl Into<String>) -> RichText {
 pub fn check(ui: &mut Ui, on: &mut bool, text: &str, font: FontId) -> Response {
     const BOX: f32 = 18.0;
     let enabled = ui.is_enabled();
-    let color = if enabled { INK } else { MUTED };
+    let color: Color32 = if enabled { INK } else { MUTED }.into();
     let galley = ui.painter().layout_no_wrap(text.into(), font, color);
     let size = vec2(BOX + 8.0 + galley.size().x, galley.size().y.max(BOX + 4.0));
     let (rect, mut r) = ui.allocate_exact_size(size.ceil(), Sense::click());

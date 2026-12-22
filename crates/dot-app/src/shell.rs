@@ -6,7 +6,8 @@ use crate::{
     office_view::{self, Click, Office, Sign, brings_report, portrait, waits},
     room_view::{self, Room, RoomAction, room},
     theme::{
-        self, CARD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL, YELLOW, small,
+        self, BRIGHT, CARD, GOLD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL,
+        Tint, YELLOW, small,
     },
     tool_screen::ToolScreen,
     tools_view::{self, Pick, ToolRoom, tool_room},
@@ -19,8 +20,8 @@ use dot_core::{
     tools::ToolId,
 };
 use eframe::egui::{
-    Align, Align2, Color32, FontId, Frame, Id, Label, Layout, Margin, Modal, Panel, Rect, Response,
-    Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, vec2,
+    Align, Align2, FontId, Frame, Id, Label, Layout, Margin, Modal, Panel, Rect, Response, Role,
+    ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, vec2,
 };
 use std::{
     collections::HashMap,
@@ -150,6 +151,7 @@ impl Shell {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, v: &BuildingView) -> Vec<BuildingOrder> {
+        theme::wear(ui, &dot_core::themes::base());
         theme::background(ui);
         let mut out = vec![];
         top(ui, v, &mut self.place);
@@ -241,7 +243,7 @@ impl Shell {
     /// 지금 층의 이름과 엘리베이터.
     fn floors(&mut self, ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
         let bar = Frame::new()
-            .fill(TEAL)
+            .fill(TEAL.into())
             .inner_margin(Margin::symmetric(14, 9));
         let shown = Panel::top("floors")
             .exact_size(62.0)
@@ -255,10 +257,10 @@ impl Shell {
                     let text = format!("{}층", f.floor.number);
                     let text = theme::title(text).color(SAND);
                     let plate = Frame::new()
-                        .fill(INK)
+                        .fill(INK.into())
                         .inner_margin(Margin::symmetric(12, 6));
                     plate.show(ui, |ui| ui.label(text));
-                    let name = Label::new(theme::title(&f.name).color(PAPER)).truncate();
+                    let name = Label::new(theme::title(&f.name).color(BRIGHT)).truncate();
                     let wide = (ui.available_width() * 0.35).max(80.0);
                     ui.scope(|ui| {
                         ui.set_max_width(wide);
@@ -595,7 +597,11 @@ impl Shell {
         self.office.ui(ui, whole, &[], None, sign);
         let why = f.broken.clone().unwrap_or_default();
         let font = FontId::proportional(theme::SMALL);
-        let text = ui.painter().layout(why.clone(), font, RED, 360.0).size().y;
+        let text = ui
+            .painter()
+            .layout(why.clone(), font, RED.into(), 360.0)
+            .size()
+            .y;
         let size = vec2(
             400.0,
             if f.opening {
@@ -781,7 +787,7 @@ pub fn notice(ui: &mut Ui, text: &str) {
 /// 앱 이름과 지금 층의 형편.
 fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
     let bar = Frame::new()
-        .fill(NIGHT)
+        .fill(NIGHT.into())
         .inner_margin(Margin::symmetric(16, 8));
     let shown = Panel::top("top")
         .exact_size(48.0)
@@ -791,9 +797,9 @@ fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
         under_line(ui, vec2(16.0, 8.0));
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(theme::title("DOT").color(PAPER));
-            ui.label(theme::title(".").color(Color32::from_rgb(0xe0, 0xa6, 0x3a)));
-            ui.label(theme::title("COMPANY").color(PAPER));
+            ui.label(theme::title("DOT").color(BRIGHT));
+            ui.label(theme::title(".").color(GOLD));
+            ui.label(theme::title("COMPANY").color(BRIGHT));
             ui.add_space(20.0);
             let waiting = v.here.as_ref().map(|(_, here)| papers(here).len());
             // 회사가 없으면 결재함도 없음
@@ -838,7 +844,7 @@ fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
 fn tab(ui: &mut Ui, name: &str, on: bool, count: Option<usize>) -> bool {
     const COUNT: f32 = 26.0;
     let more = if count.is_some() { COUNT } else { 0.0 };
-    let color = if on { INK } else { MIST };
+    let color = if on { INK } else { MIST }.into();
     let font = FontId::proportional(theme::SMALL);
     let text = ui.painter().layout_no_wrap(name.into(), font, color);
     let size = (text.size() + vec2(24.0 + more, 14.0)).ceil();
@@ -863,7 +869,7 @@ fn tab(ui: &mut Ui, name: &str, on: bool, count: Option<usize>) -> bool {
         p.rect_filled(spot.shrink(2.0), 0.0, RED);
         let font = FontId::proportional(theme::SMALL);
         let n = n.min(99).to_string();
-        p.text(spot.center(), Align2::CENTER_CENTER, n, font, CARD);
+        p.text(spot.center(), Align2::CENTER_CENTER, n, font, CARD.into());
         let id = ui.scope_id().with("papers");
         let label = ui.interact(spot, id, Sense::hover());
         let text = format!("기다리는 서류 {}", count.unwrap_or(0));
@@ -880,9 +886,9 @@ fn under_line(ui: &Ui, margin: eframe::egui::Vec2) {
 }
 
 /// 알릴 것이 있는 띠.
-fn strip(ui: &mut Ui, fill: Color32, body: impl FnOnce(&mut Ui)) {
+fn strip(ui: &mut Ui, fill: Tint, body: impl FnOnce(&mut Ui)) {
     let bar = Frame::new()
-        .fill(fill)
+        .fill(fill.into())
         .inner_margin(Margin::symmetric(16, 8));
     bar.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -897,7 +903,7 @@ fn side(ui: &mut Ui, wide: f32, edge: Stroke, body: impl FnOnce(&mut Ui)) {
         .exact_size(wide)
         .resizable(false)
         .show_separator_line(false)
-        .frame(Frame::new().fill(PAPER).stroke(edge))
+        .frame(Frame::new().fill(PAPER.into()).stroke(edge))
         .show(ui, body);
 }
 
@@ -1040,14 +1046,26 @@ fn lift(ui: &mut Ui, f: &FloorView, here: bool, out: &mut Vec<BuildingOrder>) {
     }
     let big = theme::thick_font(theme::TITLE);
     let number = f.floor.number.to_string();
-    p.text(rect.center(), Align2::CENTER_CENTER, number, big, color);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        number,
+        big,
+        color.into(),
+    );
     if f.waiting > 0 && !here {
         let spot = Rect::from_min_size(rect.right_top() - vec2(9.0, 7.0), vec2(18.0, 18.0));
         p.rect_filled(spot, 0.0, INK);
         p.rect_filled(spot.shrink(2.0), 0.0, RED);
         let font = FontId::proportional(theme::SMALL);
         let count = f.waiting.min(9).to_string();
-        p.text(spot.center(), Align2::CENTER_CENTER, count, font, CARD);
+        p.text(
+            spot.center(),
+            Align2::CENTER_CENTER,
+            count,
+            font,
+            CARD.into(),
+        );
     }
     if r.on_hover_text(small(&label)).clicked() {
         let id = f.floor.id.clone();

@@ -13,6 +13,7 @@ use dot_core::{
     employee::EmployeeId,
     hooks::{Answer, AskId},
     meeting::Meeting,
+    themes::Theme,
     tools::Tools,
 };
 use eframe::egui::{
@@ -21,6 +22,7 @@ use eframe::egui::{
 };
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -94,7 +96,7 @@ pub struct Inbox {
     words: HashMap<AskId, String>,
     /// 지금 서류가 앞에 온 때와 마지막으로 그린 때.
     shown: Option<(Key, f64, u64)>,
-    face: Option<(usize, TextureHandle)>,
+    face: Option<(Arc<Theme>, usize, TextureHandle)>,
 }
 
 impl Inbox {
@@ -243,13 +245,15 @@ fn visitor(ui: &mut Ui, place: &Places, paper: &Paper, view: &View, state: &mut 
             (n.unwrap_or(0), name, "회의", text)
         }
     };
-    if state.face.as_ref().is_none_or(|(l, _)| *l != look) {
-        let image = art::visitor(look);
+    let theme = theme::worn();
+    let same = |(t, l, _): &(Arc<Theme>, usize, _)| *t == theme && *l == look;
+    if !state.face.as_ref().is_some_and(same) {
+        let image = art::visitor(&theme, look);
         let ctx = ui.ctx();
         let t = ctx.load_texture("visitor", image, TextureOptions::NEAREST);
-        state.face = Some((look, t));
+        state.face = Some((theme, look, t));
     }
-    let Some((_, texture)) = &state.face else {
+    let Some((_, _, texture)) = &state.face else {
         return;
     };
     const WORDS: f32 = 104.0;
@@ -264,12 +268,16 @@ fn visitor(ui: &mut Ui, place: &Places, paper: &Paper, view: &View, state: &mut 
 
     // 말풍선. 길어도 두 줄까지만
     let font = FontId::proportional(theme::SMALL);
-    let mut job =
-        eframe::egui::text::LayoutJob::simple(text.into(), font.clone(), INK, r.width() - 28.0);
+    let mut job = eframe::egui::text::LayoutJob::simple(
+        text.into(),
+        font.clone(),
+        INK.into(),
+        r.width() - 28.0,
+    );
     job.wrap.max_rows = 2;
     let p = ui.painter();
     let said = p.layout_job(job);
-    let head = p.layout_no_wrap(format!("{name} · {role}"), font, MUTED);
+    let head = p.layout_no_wrap(format!("{name} · {role}"), font, MUTED.into());
     let tall = said.size().y + head.size().y + 28.0;
     let words = Rect::from_min_size(
         pos2(r.left(), who.top() - 14.0 - tall),
@@ -281,11 +289,11 @@ fn visitor(ui: &mut Ui, place: &Places, paper: &Paper, view: &View, state: &mut 
     p.rect_filled(words, 0.0, INK);
     p.rect_filled(words.shrink(3.0), 0.0, CARD);
     let inside = p.with_clip_rect(words.shrink(3.0));
-    inside.galley(words.min + vec2(14.0, 11.0), head.clone(), MUTED);
+    inside.galley(words.min + vec2(14.0, 11.0), head.clone(), MUTED.into());
     inside.galley(
         (words.min + vec2(14.0, 17.0 + head.size().y)).round(),
         said,
-        INK,
+        INK.into(),
     );
     let r = ui.interact(who, ui.scope_id().with("visitor"), Sense::hover());
     let label = format!("{name}의 서류");
@@ -419,7 +427,13 @@ fn fact(ui: &mut Ui, name: &str, text: &str) {
         let (r, _) = ui.allocate_exact_size(vec2(58.0, 18.0), Sense::hover());
         let font = FontId::proportional(theme::SMALL);
         let p = ui.painter();
-        p.text(r.left_center(), Align2::LEFT_CENTER, name, font, MUTED);
+        p.text(
+            r.left_center(),
+            Align2::LEFT_CENTER,
+            name,
+            font,
+            MUTED.into(),
+        );
         ui.add(Label::new(small(text)).truncate());
     });
 }
