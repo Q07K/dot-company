@@ -153,7 +153,7 @@ impl App {
     }
 }
 
-/// 픽셀 글꼴이 흐려지지 않게 화면 배율을 정수로 맞춤.
+/// 픽셀 그림이 흐려지지 않게 화면 배율을 정수로 맞춤.
 fn crisp(ctx: &Context) {
     let native = ctx.native_pixels_per_point().unwrap_or(1.0);
     let zoom = native.round().max(1.0) / native;

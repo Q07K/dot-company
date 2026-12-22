@@ -34,18 +34,13 @@ pub const SAND: Color32 = Color32::from_rgb(0xf3, 0xd9, 0xa0);
 /// 쉬거나 없는 것.
 pub const STONE: Color32 = Color32::from_rgb(0xe3, 0xdd, 0xcf);
 
-/// 한 픽셀 글꼴이라 12의 배수에서 또렷함.
-pub const SMALL: f32 = 12.0;
-/// Galmuri14는 15에서 또렷함.
+pub const SMALL: f32 = 13.0;
 pub const BODY: f32 = 15.0;
+pub const TITLE: f32 = 23.0;
 const LINE: f32 = 3.0;
 
 fn thick() -> FontFamily {
     FontFamily::Name("bold".into())
-}
-
-fn big() -> FontFamily {
-    FontFamily::Name("big".into())
 }
 
 pub fn set(ctx: &Context) {
@@ -54,16 +49,12 @@ pub fn set(ctx: &Context) {
         f.font_data.insert(name.into(), Arc::new(data));
     };
     add(
-        "small",
-        FontData::from_static(include_bytes!("../assets/fonts/Galmuri11.ttf")),
-    );
-    add(
-        "big",
-        FontData::from_static(include_bytes!("../assets/fonts/Galmuri14.ttf")),
+        "regular",
+        FontData::from_static(include_bytes!("../assets/fonts/Pretendard-Regular.otf")),
     );
     add(
         "bold",
-        FontData::from_static(include_bytes!("../assets/fonts/Galmuri11-Bold.ttf")),
+        FontData::from_static(include_bytes!("../assets/fonts/Pretendard-Bold.otf")),
     );
     // 도구 화면 글꼴은 윈도에 있는 것을 씀. 없으면 egui 기본 글꼴
     let mut mono = vec![];
@@ -77,8 +68,8 @@ pub fn set(ctx: &Context) {
     }
     let rest = f.families[&FontFamily::Proportional].clone();
     let after = |first: &str| [vec![first.to_string()], rest.clone()].concat();
-    f.families.insert(FontFamily::Proportional, after("small"));
-    f.families.insert(big(), after("big"));
+    f.families
+        .insert(FontFamily::Proportional, after("regular"));
     f.families.insert(thick(), after("bold"));
     let m = f.families.entry(FontFamily::Monospace).or_default();
     m.splice(0..0, mono);
@@ -88,9 +79,9 @@ pub fn set(ctx: &Context) {
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Small, FontId::proportional(SMALL)),
-            (TextStyle::Body, FontId::new(BODY, big())),
+            (TextStyle::Body, FontId::proportional(BODY)),
             (TextStyle::Button, FontId::proportional(SMALL)),
-            (TextStyle::Heading, FontId::new(BODY * 2.0, big())),
+            (TextStyle::Heading, FontId::proportional(TITLE)),
             (TextStyle::Monospace, FontId::monospace(13.0)),
         ]
         .into();
@@ -285,7 +276,7 @@ pub fn bold(text: impl Into<String>) -> RichText {
 
 /// 큰 제목.
 pub fn title(text: impl Into<String>) -> RichText {
-    bold(text).size(SMALL * 2.0)
+    bold(text).size(TITLE)
 }
 
 /// 고르는 칸. 누르면 `on`을 바꿈.

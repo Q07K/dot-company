@@ -253,7 +253,7 @@ impl Shell {
             ui.horizontal(|ui| {
                 if let Some(f) = at {
                     let text = format!("{}층", f.floor.number);
-                    let text = theme::bold(text).size(theme::SMALL * 2.0).color(SAND);
+                    let text = theme::title(text).color(SAND);
                     let plate = Frame::new()
                         .fill(INK)
                         .inner_margin(Margin::symmetric(12, 6));
@@ -1038,7 +1038,7 @@ fn lift(ui: &mut Ui, f: &FloorView, here: bool, out: &mut Vec<BuildingOrder>) {
         let line = Stroke::new(2.0, CARD);
         p.rect_stroke(rect, 0.0, line, eframe::egui::StrokeKind::Outside);
     }
-    let big = theme::thick_font(theme::SMALL * 2.0);
+    let big = theme::thick_font(theme::TITLE);
     let number = f.floor.number.to_string();
     p.text(rect.center(), Align2::CENTER_CENTER, number, big, color);
     if f.waiting > 0 && !here {

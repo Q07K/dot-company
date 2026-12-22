@@ -7,7 +7,7 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 
 # 화면 부품
 
-새 화면도 같은 회사로 보이게 하는 약속. 정답은 `shared/design/images/`의 시안.
+새 화면도 같은 회사로 보이게 하는 약속. 배치의 정답은 `shared/design/images/`의 시안. 글꼴과 강조는 시안을 그린 뒤에 바뀌었으므로 아래 "글꼴"과 "강조"를 따름.
 
 ## 바탕
 
@@ -41,7 +41,13 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 
 - 선은 3픽셀, 모서리는 둥글리지 않음
 - 그림은 `art.rs`에서 만들고 정수배로만 키움. 사무실은 2배
-- 글자 크기는 12, 15, 24만 씀
+
+## 글꼴
+
+- 화면의 모든 글은 프리텐다드(Regular, Bold)를 씀. 사용자가 정함(2026-12-22). 픽셀 글꼴은 쓰지 않음
+- 코드와 도구 화면만 글자 너비가 같은 글꼴을 씀(윈도의 Cascadia Mono)
+- 크기는 `theme::SMALL`(13), `theme::BODY`(15), `theme::TITLE`(23)
+- 글꼴 파일은 앱에 넣음. 라이선스는 `assets/fonts/OFL.txt`(SIL OFL 1.1)
 
 ## 흔들리지 않게
 
