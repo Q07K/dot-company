@@ -194,13 +194,13 @@ pub fn is_due(ui: &Ui, v: &ToolsView) -> bool {
     free && ui.input(|i| i.focused) && v.accounts.values().any(old)
 }
 
-/// 가장 많이 쓴 한도(%). 지금 값이라고 할 수 없으면 None.
+/// 가장 많이 쓴 한도(%). 직원이 쓰는 계정의 지금 값이라고 할 수 없으면 None.
 pub fn most_used(v: &ToolsView, t: &ToolId) -> Option<u32> {
     let a = v.accounts.get(t)?;
     let Limits::Known(all) = &a.limits else {
         return None;
     };
-    let fresh = now() - a.asked < OLD + 60 && !all.iter().any(passed);
+    let fresh = !a.by_login && now() - a.asked < OLD + 60 && !all.iter().any(passed);
     all.iter().map(|w| w.used).max().filter(|_| fresh)
 }
 
@@ -242,6 +242,9 @@ pub fn limits(ui: &mut Ui, v: &ToolsView, t: &ToolId) {
         Some(Limits::NoPlan) => "API 키나 다른 서비스로 일해서 요금제 한도가 없어요".into(),
         Some(Limits::Unknown(why)) => format!("한도를 알아내지 못했어요: {why}"),
         Some(Limits::Known(all)) if all.is_empty() => "도구가 알려 준 한도가 없어요".into(),
+        Some(Limits::Known(_)) if account.is_some_and(|a| a.by_login) => {
+            "이 컴퓨터에 로그인한 계정의 한도예요. 직원은 환경 변수의 토큰으로 일해요".into()
+        }
         Some(Limits::Known(_)) => "이 앱 밖에서 같은 계정으로 쓴 것도 들어 있어요".into(),
     };
     ui.horizontal(|ui| {

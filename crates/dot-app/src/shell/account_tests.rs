@@ -69,6 +69,7 @@ pub(super) fn accounts() -> Arc<Accounts> {
         limits: Limits::Known(windows()),
         asked: asked(),
         seen: Some((windows(), asked())),
+        by_login: false,
     };
     let out = Account {
         models: codex,
@@ -76,6 +77,7 @@ pub(super) fn accounts() -> Arc<Accounts> {
         limits: Limits::LoggedOut,
         asked: asked(),
         seen: None,
+        by_login: false,
     };
     Arc::new([(ToolId::Claude, known), (ToolId::Codex, out)].into())
 }
@@ -162,6 +164,7 @@ pub(super) fn account_screens() -> Vec<(&'static str, H)> {
             "limits-key",
             claude(|a| (a.limits, a.seen) = (Limits::NoPlan, None)),
         ),
+        ("limits-login", claude(|a| a.by_login = true)),
         ("limits-asking", tool_room(|all| all.clear())),
     ]
 }
@@ -325,6 +328,15 @@ fn old_limits_say_so() {
     let h = claude(failed);
     h.get_by_label("5시간 39% 썼어요 · 2시간 10분 뒤에 다시 차요");
     h.get_by_label("2시간 전 값이에요. 새로 확인하지 못했어요");
+    assert!(h.query_by_label_contains("% 씀").is_none());
+}
+
+/// 직원이 쓰는 계정의 것이 아닐 수 있음.
+#[test]
+fn limits_of_another_login_say_so() {
+    let h = claude(|a| a.by_login = true);
+    h.get_by_label("5시간 39% 썼어요 · 2시간 10분 뒤에 다시 차요");
+    h.get_by_label_contains("이 컴퓨터에 로그인한 계정의 한도예요");
     assert!(h.query_by_label_contains("% 씀").is_none());
 }
 

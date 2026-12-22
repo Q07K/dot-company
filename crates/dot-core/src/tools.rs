@@ -392,7 +392,8 @@ pub trait Probe: Send + Sync {
     /// `body`가 있으면 POST.
     async fn ask(&self, url: &str, body: Option<Value>) -> Result<(u16, String), String>;
     /// 프로그램을 켜 두고 한 줄씩 말을 주고받음. 할 말이 끝나거나 프로그램이 끝나면 돌아옴.
-    async fn talk(&self, program: &Path, args: &[&str], talk: &mut dyn Talk);
+    /// `without`는 넘기지 않을 환경 변수.
+    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk);
 }
 
 pub async fn check(p: &dyn Probe, tools: &Tools) -> States {
@@ -652,9 +653,13 @@ impl Probe for ThisPc {
         Some(String::from_utf8_lossy(&said).into())
     }
 
-    async fn talk(&self, program: &Path, args: &[&str], talk: &mut dyn Talk) {
+    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk) {
+        let mut run = command(program, args);
+        without.iter().for_each(|n| {
+            run.env_remove(n);
+        });
         // 회사 폴더의 설정이 섞이지 않게 함
-        let child = command(program, args)
+        let child = run
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

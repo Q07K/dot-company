@@ -53,11 +53,15 @@ impl Sessions for Arc<FakeSessions> {
 }
 
 /// 도구 둘과 모델 서버가 있는 컴퓨터. 도구와 말을 나눌 때마다 셈.
+const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
 #[derive(Default, Clone)]
 struct FakePc {
     talks: Arc<Mutex<Vec<String>>>,
     /// 도구가 답하지 않음.
     silent: Arc<Mutex<bool>>,
+    /// 환경 변수의 토큰으로 일함. 토큰을 빼면 쓰는, 이 컴퓨터의 로그인이 있는지.
+    token: Arc<Mutex<Option<bool>>>,
     /// 도구가 답을 끝내지 않음.
     slow: Arc<Mutex<bool>>,
 }
@@ -78,7 +82,7 @@ impl Probe for FakePc {
     async fn ask(&self, _: &str, _: Option<Value>) -> Result<(u16, String), String> {
         Ok((200, "{}".into()))
     }
-    async fn talk(&self, program: &Path, args: &[&str], talk: &mut dyn Talk) {
+    async fn talk(&self, program: &Path, args: &[&str], without: &[&str], talk: &mut dyn Talk) {
         let line = format!("{} {}", program.display(), args.join(" "));
         self.talks.lock().unwrap().push(line);
         let slow = *self.slow.lock().unwrap();
@@ -89,7 +93,21 @@ impl Probe for FakePc {
             return;
         }
         talk.open();
-        talk.hear(&hello(json!({"apiProvider": "firstParty"})).to_string());
+        let token = *self.token.lock().unwrap();
+        let mut account = json!({"apiProvider": "firstParty"});
+        match token {
+            Some(_) if without.is_empty() => account["tokenSource"] = TOKEN.into(),
+            Some(false) => account["tokenSource"] = "none".into(),
+            _ => {}
+        }
+        talk.hear(&hello(account).to_string());
+        if talk.is_done() {
+            return;
+        }
+        if token.is_some() && without != [TOKEN] {
+            talk.hear(&json!({"type": "result"}).to_string());
+            return;
+        }
         let limits = json!({"limits": [{"kind": "session", "percent": 39}]});
         talk.hear(&json!({"usage_report": {"rate_limits": limits}}).to_string());
     }
@@ -466,6 +484,37 @@ async fn limits_and_models_are_read_when_the_building_opens() {
     for part in ["--safe-mode", "--no-session-persistence", "--tools"] {
         assert!(claude.contains(part), "{claude}");
     }
+}
+
+/// 환경 변수의 토큰으로 일하면 Claude Code가 한도를 말하지 않음.
+#[tokio::test]
+async fn limits_of_the_login_are_shown_as_such_when_a_token_is_used() {
+    let mut b = Bench::new().await;
+    assert!(!b.tools().accounts[&ToolId::Claude].by_login);
+    *b.pc.token.lock().unwrap() = Some(true);
+    b.tool(ToolOrder::Limits).await.unwrap();
+    let t = b.tools();
+    assert_eq!(used(&t), Some(39));
+    assert!(t.accounts[&ToolId::Claude].by_login);
+    // 답을 듣지 못해 옛 값이 남아도 누구의 것인지는 그대로임
+    *b.pc.silent.lock().unwrap() = true;
+    b.tool(ToolOrder::Limits).await.unwrap();
+    assert!(b.tools().accounts[&ToolId::Claude].by_login);
+}
+
+#[tokio::test]
+async fn token_without_a_login_says_why_there_are_no_limits() {
+    let mut b = Bench::new().await;
+    *b.pc.token.lock().unwrap() = Some(false);
+    let tool = ToolId::Claude;
+    b.tool(ToolOrder::Open { tool, login: true }).await.unwrap();
+    b.tool(ToolOrder::Close).await.unwrap();
+    let t = b.tools();
+    let Limits::Unknown(why) = &t.accounts[&ToolId::Claude].limits else {
+        panic!()
+    };
+    assert!(why.contains(TOKEN), "{why}");
+    assert_eq!(used(&t), None);
 }
 
 #[tokio::test]

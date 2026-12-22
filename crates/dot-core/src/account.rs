@@ -47,6 +47,8 @@ pub struct Answer {
     /// 고르지 않으면 쓰는 모델.
     pub now: Option<String>,
     pub limits: Limits,
+    /// 직원이 쓰는 로그인이 아니라 이 컴퓨터에 로그인한 계정의 한도.
+    pub by_login: bool,
 }
 
 impl Default for Answer {
@@ -55,6 +57,7 @@ impl Default for Answer {
             models: vec![],
             now: None,
             limits: Limits::Unknown("도구가 답하지 않았어요".into()),
+            by_login: false,
         }
     }
 }
@@ -70,6 +73,8 @@ pub struct Account {
     pub asked: i64,
     /// 마지막으로 알아낸 한도와 그때.
     pub seen: Option<(Vec<Window>, i64)>,
+    /// `seen`이 직원이 쓰는 로그인이 아니라 이 컴퓨터에 로그인한 계정의 것.
+    pub by_login: bool,
 }
 
 impl Account {
@@ -79,6 +84,10 @@ impl Account {
             Limits::Known(all) => Some((all.clone(), asked)),
             Limits::Unknown(_) => old.and_then(|o| o.seen.clone()),
             Limits::NoPlan | Limits::LoggedOut => None,
+        };
+        let by_login = match &a.limits {
+            Limits::Known(_) => a.by_login,
+            _ => seen.is_some() && old.is_some_and(|o| o.by_login),
         };
         let (mut models, mut now) = (a.models, a.now);
         if let Some(old) = old.filter(|_| models.is_empty()) {
@@ -90,6 +99,7 @@ impl Account {
             limits: a.limits,
             asked,
             seen,
+            by_login,
         }
     }
 
@@ -119,12 +129,25 @@ pub async fn read(p: &dyn Probe, tools: &Tools, tool: &ToolId) -> Option<Answer>
     Some(match tool {
         ToolId::Claude => {
             let mut t = ClaudeTalk::default();
-            p.talk(&program, &CLAUDE, &mut t).await;
-            t.answer()
+            p.talk(&program, &CLAUDE, &[], &mut t).await;
+            let by_token = t.by_token;
+            let mut a = t.answer();
+            if by_token && matches!(a.limits, Limits::Unknown(_)) {
+                // 토큰으로는 한도를 말하지 않으므로, 이 컴퓨터에 로그인한 계정의 것을 물어봄
+                let mut t = ClaudeTalk::default();
+                p.talk(&program, &CLAUDE, &[TOKEN], &mut t).await;
+                a.limits = t.answer().limits;
+                a.by_login = matches!(a.limits, Limits::Known(_));
+                if !a.by_login {
+                    let why = format!("환경 변수 {TOKEN}으로 일하면 도구가 말하지 않아요");
+                    a.limits = Limits::Unknown(why);
+                }
+            }
+            a
         }
         ToolId::Codex => {
             let mut t = CodexTalk::default();
-            p.talk(&program, &["app-server"], &mut t).await;
+            p.talk(&program, &["app-server"], &[], &mut t).await;
             t.answer()
         }
         ToolId::Own(_) => return None,
@@ -172,12 +195,17 @@ pub(crate) const CLAUDE: [&str; 8] = [
     "",
 ];
 
+/// 이 환경 변수의 토큰은 로그인한 계정보다 먼저 쓰임.
+const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
 /// 첫인사의 답에서 모델과 로그인 방법을, `/usage`의 결과에서 한도를 읽음.
 #[derive(Default)]
 pub(crate) struct ClaudeTalk {
     answer: Answer,
     /// Anthropic의 계정으로 일함.
     first_party: bool,
+    /// 환경 변수의 토큰으로 일함.
+    by_token: bool,
     done: bool,
 }
 
@@ -219,6 +247,7 @@ impl ClaudeTalk {
         if account["tokenSource"] == "none" {
             return self.end(Limits::LoggedOut);
         }
+        self.by_token = account["tokenSource"] == TOKEN;
         // 명령으로 알아듣지 못하면 모델에게 하는 말이 되어 사용량을 씀
         let knows = |c: &Value| c["name"] == "usage" && c["builtin"] == true;
         if !list(&v["commands"]).any(knows) {
@@ -249,7 +278,12 @@ impl Talk for ClaudeTalk {
             Some("system") if v["subtype"] == "init" => {
                 self.answer.now = text(&v["model"]).or(self.answer.now.take());
             }
-            Some("result") => self.done = true,
+            Some("result") => {
+                self.done = true;
+                if self.answer.limits == Answer::default().limits {
+                    self.answer.limits = known(vec![], "Claude Code");
+                }
+            }
             _ => {
                 if let Some(report) = v.get("usage_report") {
                     let all = list(&report["rate_limits"]["limits"]);
@@ -356,6 +390,7 @@ impl CodexTalk {
             now: now.or_else(|| text(&basic?["model"])),
             models: models.collect(),
             limits: self.limits(),
+            by_login: false,
         }
     }
 

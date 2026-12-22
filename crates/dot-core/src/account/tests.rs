@@ -95,6 +95,15 @@ fn claude_tells_models_and_limits() {
     );
 }
 
+#[test]
+fn claude_that_answers_without_limits_did_answer() {
+    let mut t = ClaudeTalk::default();
+    let said = json!({"type": "assistant", "message": {}});
+    play(&mut t, &[hello(plan()), said, result()]);
+    let why = "Claude Code가 한도를 알려 주지 않았어요";
+    assert_eq!(t.answer().limits, Limits::Unknown(why.into()));
+}
+
 /// 명령으로 알아듣지 못하면 모델에게 하는 말이 되어 사용량을 씀.
 #[test]
 fn usage_is_not_said_to_a_claude_that_does_not_know_it() {
@@ -234,6 +243,7 @@ fn answer(limits: Limits) -> Answer {
         ],
         now: Some("claude-opus-5-5".into()),
         limits,
+        by_login: false,
     }
 }
 
