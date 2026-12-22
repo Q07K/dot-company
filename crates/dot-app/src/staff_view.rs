@@ -10,7 +10,7 @@ use crate::{
 use dot_core::{
     building::ToolsView,
     company::{Desk, Order, Presence, View},
-    employee::{EmployeeId, Job, Profile, Work},
+    employee::{EmployeeId, Job, Profile},
     themes::LOOKS,
     tools::ToolId,
 };
@@ -403,11 +403,7 @@ fn employee(
         });
     });
     rule(ui);
-    let work = |p: &Profile| Work {
-        tool: p.tool.clone(),
-        model: p.model.clone(),
-    };
-    let moves = work(&p) != work(&saved);
+    let moves = !p.work().same_talk(&saved.work());
     let trouble = tools_view::trouble(tools, &p.tool, p.model.as_deref()).filter(|_| moves);
     let new = trimmed(p.clone());
     let dirty = new != saved;
@@ -422,7 +418,20 @@ fn employee(
         }
         None => match &d.failed {
             Some(why) if !dirty => (format!("출근하지 못했어요: {why}"), RED),
-            _ => (note(dirty, moves, busy, meets).into(), MUTED),
+            _ => {
+                let waits = d.employee.next.is_some();
+                let same = (&p.engine, &p.effort) == (&saved.engine, &saved.effort);
+                let text = match () {
+                    () if !moves && !same => {
+                        "아직 저장하지 않았어요. 저장하면 다음 출근부터 적용돼요. 하던 대화는 이어 가요"
+                    }
+                    () if !dirty && waits => {
+                        "새로 고른 것은 다음 출근부터 적용돼요. 지금은 전에 고른 것으로 일하고 있어요"
+                    }
+                    () => note(dirty, moves, busy, meets),
+                };
+                (text.into(), MUTED)
+            }
         },
     };
     foot(ui, 74.0, |ui| {
@@ -543,7 +552,7 @@ fn fields(ui: &mut Ui, view: &View, tools: &ToolsView, p: &mut Profile) {
         });
     });
     ui.add_space(6.0);
-    tools_view::choose(ui, tools, &mut p.tool, &mut p.model);
+    tools_view::choose(ui, tools, p);
     ui.add_space(6.0);
     let label = ui.label(small("부서").color(MUTED));
     let depts: BTreeSet<&str> = view.desks.iter().map(|d| &*d.employee.dept).collect();
