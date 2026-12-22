@@ -1,30 +1,24 @@
 //! 결재 요청 칸. 허용과 거절은 마우스로만 누를 수 있음.
 
-use crate::theme::{self, CARD, GREEN, INK, MINE, MUTED, RED, REMOVED, SHADE, small};
+use crate::theme::{self, CARD, GREEN, INK, MINE, MUTED, RED, REMOVED, SAND, small};
 use dot_core::{
     claude::{Ask, Change},
     hooks::{Answer, AskId},
 };
 use eframe::egui::{
-    Color32, Id, Label, Margin, Rect, RichText, ScrollArea, TextEdit, TextStyle, Ui, UiBuilder,
-    vec2,
+    Id, Label, Margin, Rect, RichText, ScrollArea, TextEdit, TextStyle, Ui, UiBuilder, vec2,
 };
 use std::sync::Arc;
 
 /// 새로 뜬 칸이 커서 밑에 나타나 잘못 눌리는 일을 막음(초).
-const SETTLE: f64 = 0.5;
+pub const SETTLE: f64 = 0.5;
 const TALLEST: f32 = 260.0;
-/// 나를 기다리는 칸의 왼쪽 빨간 띠.
-const MARK: f32 = 6.0;
 
 /// 아직 답하지 않은 결재. 사람이 누르면 답을 돌려줌.
 pub fn approval_card(ui: &mut Ui, id: AskId, ask: &Ask, reason: &mut String) -> Option<Answer> {
     let mut answer = None;
-    let card = theme::boxed(CARD).outer_margin(Margin {
-        left: MARK as i8,
-        ..Margin::ZERO
-    });
-    let shown = card.show(ui, |ui| {
+    // 한쪽 테두리만 칠하지 않고 바탕 전체로 눈에 띄게 함
+    theme::boxed(SAND).show(ui, |ui| {
         ui.set_width(ui.available_width());
         body(ui, id, ask, true);
         ui.separator();
@@ -34,7 +28,7 @@ pub fn approval_card(ui: &mut Ui, id: AskId, ask: &Ask, reason: &mut String) -> 
             if theme::mouse_button(ui, "허용", GREEN).clicked() && ready {
                 answer = Some(Answer::Allow);
             }
-            if theme::mouse_button(ui, "거절", SHADE).clicked() && ready {
+            if theme::mouse_button(ui, "거절", CARD).clicked() && ready {
                 let said = reason.trim();
                 let message = (!said.is_empty()).then(|| said.to_string());
                 answer = Some(Answer::Deny { message });
@@ -47,19 +41,19 @@ pub fn approval_card(ui: &mut Ui, id: AskId, ask: &Ask, reason: &mut String) -> 
                     .desired_width(f32::INFINITY),
             );
         });
-        ui.label(small("누르기 전에는 하지 않아요").color(MUTED));
+        ui.label(small("누르기 전에는 하지 않아요"));
     });
-    let mark = Rect::from_min_size(
-        shown.response.rect.min,
-        vec2(MARK, shown.response.rect.height()),
-    );
-    ui.painter().rect_filled(mark, 0.0, RED);
     if answer.is_some() {
         reason.clear();
-        let now = ui.input(|i| i.time);
-        ui.data_mut(|d| d.insert_temp(last_answer(), now));
+        just_answered(ui);
     }
     answer
+}
+
+/// 어디서 답했든 바로 다음 누름은 받지 않음.
+pub fn just_answered(ui: &Ui) {
+    let now = ui.input(|i| i.time);
+    ui.data_mut(|d| d.insert_temp(last_answer(), now));
 }
 
 fn last_answer() -> Id {
@@ -113,6 +107,11 @@ pub fn body(ui: &mut Ui, id: AskId, ask: &Ask, waiting: bool) {
             return;
         }
     }
+    change(ui, id, ask, Some(TALLEST));
+}
+
+/// 하려는 일의 내용. `tall`보다 길면 스크롤됨. 없으면 남은 자리를 씀.
+pub fn change(ui: &mut Ui, id: AskId, ask: &Ask, tall: Option<f32>) {
     match &ask.change {
         Change::Edit {
             file,
@@ -124,19 +123,19 @@ pub fn body(ui: &mut Ui, id: AskId, ask: &Ask, waiting: bool) {
             if *everywhere {
                 ui.label(small("파일 안의 같은 곳을 모두 바꿔요").color(RED));
             }
-            lines(ui, id, || diff_lines(old, new));
+            lines(ui, id, tall, || diff_lines(old, new));
         }
         Change::Write { file, content } => {
             ui.add(Label::new(small(file)).wrap());
-            lines(ui, id, || diff_lines("", content));
+            lines(ui, id, tall, || diff_lines("", content));
         }
         Change::Command { command, why } => {
             if let Some(why) = why {
                 ui.add(Label::new(small(why).color(MUTED)).wrap());
             }
-            lines(ui, id, || plain(command));
+            lines(ui, id, tall, || plain(command));
         }
-        Change::Other { json } => lines(ui, id, || plain(json)),
+        Change::Other { json } => lines(ui, id, tall, || plain(json)),
         Change::NeedsToolScreen => {}
     }
 }
@@ -169,12 +168,13 @@ impl Lines {
 }
 
 /// 보이는 줄만 그림.
-fn lines(ui: &mut Ui, id: AskId, make: impl FnOnce() -> Vec<(char, String)>) {
+fn lines(ui: &mut Ui, id: AskId, tall: Option<f32>, make: impl FnOnce() -> Vec<(char, String)>) {
+    let tall = tall.unwrap_or_else(|| ui.available_height());
     let key = Id::unique(("lines", id.0));
     let area = ScrollArea::vertical()
         .id_salt(("change", id.0))
-        .max_height(TALLEST)
-        .min_scrolled_height(TALLEST);
+        .max_height(tall)
+        .min_scrolled_height(tall);
     area.show_viewport(ui, |ui, view| {
         theme::keep_bar_room(ui);
         let width = ui.available_width();
@@ -201,7 +201,7 @@ fn lines(ui: &mut Ui, id: AskId, make: impl FnOnce() -> Vec<(char, String)>) {
             let fill = match mark {
                 '-' => REMOVED,
                 '+' => MINE,
-                _ => Color32::TRANSPARENT,
+                _ => CARD,
             };
             ui.painter().rect_filled(rect, 0.0, fill);
             let place = UiBuilder::new()

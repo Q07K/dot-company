@@ -23,6 +23,7 @@ pub(crate) fn desk(entries: &[Entry]) -> Desk {
         unsent: vec![],
         needs_restart: false,
         failed: None,
+        since: None,
     }
 }
 

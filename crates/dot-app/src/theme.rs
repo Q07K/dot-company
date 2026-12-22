@@ -2,8 +2,8 @@
 
 use eframe::egui::{
     self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
-    Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Theme, Ui,
-    UiBuilder, WidgetInfo, style::ScrollStyle, vec2,
+    Galley, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Theme,
+    Ui, UiBuilder, WidgetInfo, style::ScrollStyle, vec2,
 };
 use std::sync::Arc;
 
@@ -27,6 +27,8 @@ pub const BRICK: Color32 = Color32::from_rgb(0xb8, 0x64, 0x4a);
 pub const BLUE: Color32 = Color32::from_rgb(0x41, 0x5f, 0x8f);
 /// 종이 위의 가는 줄과 짙은 그늘.
 pub const EDGE: Color32 = Color32::from_rgb(0xcb, 0xbb, 0x97);
+/// 책상 위.
+pub const WOOD: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x3c);
 /// 고른 것, 새 소식.
 pub const SAND: Color32 = Color32::from_rgb(0xf3, 0xd9, 0xa0);
 /// 쉬거나 없는 것.
@@ -182,7 +184,14 @@ fn button_with(ui: &mut Ui, text: &str, fill: Color32, sense: Sense) -> Response
     let font = FontId::proportional(SMALL);
     let galley = ui.painter().layout_no_wrap(text.into(), font, color);
     let size = galley.size() + ui.spacing().button_padding * 2.0;
-    let (rect, r) = ui.allocate_exact_size(size.ceil(), sense);
+    let (_, r) = ui.allocate_exact_size(size.ceil(), sense);
+    face(ui, &r, galley, text, fill);
+    r
+}
+
+/// 단추의 모습. 자리와 크기는 상태가 바뀌어도 같음.
+fn face(ui: &Ui, r: &Response, galley: Arc<Galley>, text: &str, fill: Color32) {
+    let (rect, color) = (r.rect, on(fill));
     r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     ui.painter().rect_filled(rect, 0.0, INK);
     ui.painter().rect_filled(rect.shrink(LINE), 0.0, fill);
@@ -198,6 +207,15 @@ fn button_with(ui: &mut Ui, text: &str, fill: Color32, sense: Sense) -> Response
     if r.hovered() && ui.is_enabled() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+}
+
+/// 정해진 자리를 다 쓰는 큰 단추. 마우스로만 누를 수 있음.
+pub fn large_button(ui: &mut Ui, rect: Rect, text: &str, fill: Color32) -> Response {
+    let size = if rect.width() > 140.0 { 2.0 } else { 1.0 };
+    let font = thick_font(SMALL * size);
+    let galley = ui.painter().layout_no_wrap(text.into(), font, on(fill));
+    let r = ui.allocate_rect(rect, Sense::CLICK);
+    face(ui, &r, galley, text, fill);
     r
 }
 

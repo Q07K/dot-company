@@ -1106,3 +1106,81 @@ async fn missing_model_keeps_the_employee_home() {
     assert!(b.core.runs.lock().unwrap().is_empty());
     assert!(b.desk().failed.unwrap().contains("모델"));
 }
+
+#[tokio::test]
+async fn waiting_since_is_when_the_oldest_request_came() {
+    let mut b = Bench::with_ssuk().await;
+    let after = |b: &Bench| b.desk().since.map(|s| (s - b.start).as_millis());
+    assert_eq!((b.desk().waits(), after(&b)), (None, None));
+    b.at(1000).await;
+    let (first, _one) = b.ask("Bash").await;
+    b.at(3000).await;
+    let (_, _two) = b.ask("Bash").await;
+    b.at(4000).await;
+    assert_eq!(b.desk().waits(), Some(Wait::Approval));
+    assert_eq!(after(&b), Some(1000));
+    // 앞의 것에 답하면 다음 요청이 온 때가 됨
+    b.answer(first, Answer::Allow).await;
+    assert_eq!(after(&b), Some(3000));
+}
+
+#[tokio::test]
+async fn waiting_since_restarts_with_a_new_reason() {
+    let mut b = Bench::with_ssuk().await;
+    let after = |b: &Bench| b.desk().since.map(|s| (s - b.start).as_millis());
+    b.at(1000).await;
+    b.status("done").await;
+    b.at(1500).await;
+    b.at(9000).await;
+    assert_eq!(
+        (b.desk().waits(), after(&b)),
+        (Some(Wait::Done), Some(1500))
+    );
+    b.status("working").await;
+    assert_eq!((b.desk().waits(), after(&b)), (None, None));
+    b.at(9500).await;
+    b.status("error").await;
+    b.at(9900).await;
+    assert_eq!(after(&b), Some(9900));
+}
+
+#[tokio::test]
+async fn question_on_the_tool_screen_is_counted_as_waiting() {
+    let mut b = Bench::starting(ToolId::Claude).await;
+    b.at(10_100).await;
+    assert_eq!(b.desk().waits(), Some(Wait::Question));
+    assert_eq!((b.c.view().waiting, b.c.counts().waiting), (1, 1));
+}
+
+#[tokio::test]
+async fn taken_report_does_not_wait_until_the_next_one() {
+    let mut b = Bench::with_ssuk().await;
+    b.status("done").await;
+    b.c.order(Order::TakeReport(id("ssuk"))).await.unwrap();
+    assert_eq!((b.desk().presence, b.c.view().waiting), (Presence::Idle, 0));
+    // 같은 상태가 다시 와도 되살아나지 않음
+    b.status("done").await;
+    assert_eq!(b.desk().waits(), None);
+    b.status("working").await;
+    b.status("done").await;
+    assert_eq!(b.desk().waits(), Some(Wait::Done));
+}
+
+#[tokio::test]
+async fn only_a_report_can_be_taken() {
+    let mut b = Bench::with_ssuk().await;
+    b.status("working").await;
+    b.c.order(Order::TakeReport(id("ssuk"))).await.unwrap();
+    b.status("done").await;
+    assert_eq!(b.desk().waits(), Some(Wait::Done));
+}
+
+#[tokio::test]
+async fn request_with_buttons_comes_before_the_tool_screen() {
+    let mut b = Bench::starting(ToolId::Claude).await;
+    b.at(10_100).await;
+    let (ask, _answer) = b.ask("Bash").await;
+    assert_eq!(b.desk().waits(), Some(Wait::Approval));
+    b.answer(ask, Answer::Allow).await;
+    assert_eq!(b.desk().waits(), Some(Wait::Question));
+}

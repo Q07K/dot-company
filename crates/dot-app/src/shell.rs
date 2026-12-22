@@ -2,7 +2,8 @@
 
 use crate::{
     chat_view::{self, ChatAction, Talk, chat},
-    office_view::{self, Click, Office, Sign, Wait, brings_report, portrait, waits},
+    inbox_view::{self, About, Inbox, InboxAction, Key, inbox, papers},
+    office_view::{self, Click, Office, Sign, brings_report, portrait, waits},
     room_view::{self, Room, RoomAction, room},
     theme::{
         self, CARD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL, YELLOW, small,
@@ -12,7 +13,7 @@ use crate::{
 };
 use dot_core::{
     building::{BuildingOrder, BuildingView, FloorId, FloorView, Stage, ToolsView},
-    company::{CoreState, Desk, Order, Presence, ScreenWish, View},
+    company::{CoreState, Desk, Order, Presence, ScreenWish, View, Wait},
     employee::EmployeeId,
     meeting::{Meeting, Pause},
     tools::ToolId,
@@ -97,6 +98,7 @@ struct Announce {
 pub(crate) enum Place {
     #[default]
     Office,
+    Inbox,
     Tools,
 }
 
@@ -117,6 +119,7 @@ pub struct Shell {
     edit: Option<EditCompany>,
     announce: Option<Announce>,
     pub(crate) rooms: HashMap<FloorId, Room>,
+    inboxes: HashMap<FloorId, Inbox>,
     tools: ToolRoom,
     /// 붙어 있는 도구 화면. 앱이 채움.
     pub tool: Option<(Screen, ToolScreen)>,
@@ -131,6 +134,9 @@ impl Shell {
             let t = v.tools.terminal.as_ref()?;
             let ready = matches!(t.stage, Stage::Open | Stage::Ended);
             return ready.then_some(Screen::ToolRoom(t.number));
+        }
+        if self.place == Place::Inbox {
+            return None;
         }
         let (floor, view) = v.here.as_ref()?;
         let desk = self.desk(floor, view)?;
@@ -155,6 +161,9 @@ impl Shell {
             self.floors(ui, v, &mut out);
         }
         match &v.here {
+            Some((floor, view)) if self.place == Place::Inbox => {
+                self.inbox(ui, v, floor, view, &mut out)
+            }
             Some((floor, view)) => self.here(ui, v, floor, view, &mut out),
             None => self.nobody(ui, v, &mut out),
         }
@@ -415,6 +424,43 @@ impl Shell {
         out.push(BuildingOrder::On(floor.clone(), order));
     }
 
+    fn inbox(
+        &mut self,
+        ui: &mut Ui,
+        v: &BuildingView,
+        floor: &FloorId,
+        view: &View,
+        out: &mut Vec<BuildingOrder>,
+    ) {
+        let meeting = room_view::current(view).map(|m| &**m);
+        self.office.behind(ui, &view.desks, meeting);
+        let i = self.inboxes.entry(floor.clone()).or_default();
+        let action = ui
+            .push_id(("inbox", floor.as_str()), |ui| {
+                inbox(ui, view, &v.tools.tools, i)
+            })
+            .inner;
+        match action {
+            InboxAction::None => {}
+            InboxAction::Order(o) => out.push(BuildingOrder::On(floor.clone(), o)),
+            InboxAction::Visit(id) => {
+                self.place = Place::Office;
+                self.chosen.insert(floor.clone(), id);
+            }
+            InboxAction::MeetingRoom => {
+                self.place = Place::Office;
+                self.enter_room(floor);
+            }
+        }
+    }
+
+    /// 결재함에서 이 서류부터 봄.
+    fn show_paper(&mut self, floor: &FloorId, key: Key) {
+        self.place = Place::Inbox;
+        let i = self.inboxes.entry(floor.clone()).or_default();
+        i.put_first(key);
+    }
+
     fn enter_room(&mut self, floor: &FloorId) {
         self.chosen.remove(floor);
         self.rooms.entry(floor.clone()).or_default().open = true;
@@ -429,8 +475,11 @@ impl Shell {
             RoomAction::None => {}
             RoomAction::Leave => r.open = false,
             RoomAction::Order(o) => out.push(BuildingOrder::On(floor.clone(), o)),
-            RoomAction::Visit(id) => {
-                self.chosen.insert(floor.clone(), id);
+            RoomAction::Paper(id) => {
+                let desk = view.desks.iter().find(|d| d.employee.id == id);
+                if let Some((d, w)) = desk.and_then(|d| Some((d, d.waits()?))) {
+                    self.show_paper(floor, inbox_view::key(d, w));
+                }
             }
         }
     }
@@ -455,25 +504,24 @@ impl Shell {
             });
         let mut open = None;
         let mut enter = false;
+        let mut paper = None;
         let meeting = room_view::current(view);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             theme::keep_bar_room(ui);
             let desks = || view.desks.iter().enumerate();
-            let waiting: Vec<_> = desks()
-                .filter_map(|(n, d)| Some((n, d, waits(d)?)))
-                .collect();
-            let calls = meeting.filter(|m| m.calls_me());
-            let count = waiting.len() + calls.iter().count();
-            heading(ui, "나를 기다리는 일", count);
-            if let Some(m) = calls {
-                enter |= meeting_card(ui, view, m);
-            }
-            if count == 0 {
+            let waiting = inbox_view::papers(view);
+            heading(ui, "나를 기다리는 일", waiting.len());
+            if waiting.is_empty() {
                 ui.label(small("지금은 없어요").color(MUTED));
             }
-            for (n, d, w) in waiting {
-                if ask_card(ui, n, d, w) {
-                    open = Some(d);
+            for p in waiting {
+                match p.about {
+                    About::Staff(n, d, w) if ask_card(ui, n, d, w) => match w {
+                        Wait::Approval | Wait::Done => paper = Some(p.key),
+                        Wait::Question | Wait::Trouble => open = Some(d),
+                    },
+                    About::Meeting(m) => enter |= meeting_card(ui, view, m),
+                    About::Staff(..) => {}
                 }
             }
             type Is = fn(&Presence) -> bool;
@@ -508,6 +556,9 @@ impl Shell {
         }
         if enter {
             self.enter_room(floor);
+        }
+        if let Some(key) = paper {
+            self.show_paper(floor, key);
         }
     }
 
@@ -744,8 +795,21 @@ fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
             ui.label(theme::title(".").color(Color32::from_rgb(0xe0, 0xa6, 0x3a)));
             ui.label(theme::title("COMPANY").color(PAPER));
             ui.add_space(20.0);
-            for (name, place) in [("사무실", Place::Office), ("도구실", Place::Tools)] {
-                if tab(ui, name, *at == place) {
+            let waiting = v.here.as_ref().map(|(_, here)| papers(here).len());
+            // 회사가 없으면 결재함도 없음
+            if waiting.is_none() && *at == Place::Inbox {
+                *at = Place::Office;
+            }
+            for (name, place) in [
+                ("사무실", Place::Office),
+                ("결재함", Place::Inbox),
+                ("도구실", Place::Tools),
+            ] {
+                let count = waiting.filter(|_| place == Place::Inbox);
+                if place == Place::Inbox && count.is_none() {
+                    continue;
+                }
+                if tab(ui, name, *at == place, count) {
                     *at = place;
                 }
             }
@@ -757,8 +821,7 @@ fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
                     Some((_, here)) => {
                         let busy = |d: &&Desk| matches!(d.presence, Presence::Working { .. });
                         let busy = here.desks.iter().filter(busy).count();
-                        let waiting = here.desks.iter().filter(|d| waits(d).is_some()).count()
-                            + here.meetings.iter().filter(|m| m.calls_me()).count();
+                        let waiting = waiting.unwrap_or(0);
                         format!(
                             "직원 {}명 · 일하는 중 {busy} · 나를 기다리는 일 {waiting}",
                             here.desks.len()
@@ -771,12 +834,14 @@ fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
     });
 }
 
-/// 위 띠에서 방을 고르는 것.
-fn tab(ui: &mut Ui, name: &str, on: bool) -> bool {
+/// 위 띠에서 방을 고르는 것. `count`는 0이어도 자리를 비워 둠.
+fn tab(ui: &mut Ui, name: &str, on: bool, count: Option<usize>) -> bool {
+    const COUNT: f32 = 26.0;
+    let more = if count.is_some() { COUNT } else { 0.0 };
     let color = if on { INK } else { MIST };
     let font = FontId::proportional(theme::SMALL);
     let text = ui.painter().layout_no_wrap(name.into(), font, color);
-    let size = (text.size() + vec2(24.0, 14.0)).ceil();
+    let size = (text.size() + vec2(24.0 + more, 14.0)).ceil();
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     r.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
     if on {
@@ -788,8 +853,22 @@ fn tab(ui: &mut Ui, name: &str, on: bool) -> bool {
         ui.ctx()
             .set_cursor_icon(eframe::egui::CursorIcon::PointingHand);
     }
-    let at = rect.center() - text.size() / 2.0;
+    let at = rect.center() - (text.size() + vec2(more, 0.0)) / 2.0;
     ui.painter().galley(at.round(), text, color);
+    if let Some(n) = count.filter(|n| *n > 0) {
+        let middle = rect.right_center() - vec2(21.0, 0.0);
+        let spot = Rect::from_min_size((middle - vec2(12.0, 9.0)).round(), vec2(24.0, 18.0));
+        let p = ui.painter();
+        p.rect_filled(spot, 0.0, INK);
+        p.rect_filled(spot.shrink(2.0), 0.0, RED);
+        let font = FontId::proportional(theme::SMALL);
+        let n = n.min(99).to_string();
+        p.text(spot.center(), Align2::CENTER_CENTER, n, font, CARD);
+        let id = ui.scope_id().with("papers");
+        let label = ui.interact(spot, id, Sense::hover());
+        let text = format!("기다리는 서류 {}", count.unwrap_or(0));
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+    }
     r.clicked()
 }
 
@@ -838,7 +917,7 @@ fn ask_card(ui: &mut Ui, look: usize, d: &Desk, w: Wait) -> bool {
     let (word, fill) = match w {
         Wait::Approval => ("서류 보기", RED),
         Wait::Question => ("답하러 가기", RED),
-        Wait::Done => ("답 보기", GREEN),
+        Wait::Done => ("보고 보기", GREEN),
         Wait::Trouble => ("살펴보기", CARD),
     };
     let card = theme::boxed(CARD).show(ui, |ui| {
@@ -1075,6 +1154,9 @@ fn pick_folder(ctx: eframe::egui::Context) -> Receiver<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod inbox_tests;
 
 #[cfg(test)]
 mod still_tests;

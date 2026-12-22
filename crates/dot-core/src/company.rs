@@ -82,6 +82,8 @@ pub enum Order {
         ask: AskId,
         answer: Answer,
     },
+    /// 끝낸 일을 봤음. 다음 일을 끝낼 때까지 기다리지 않음.
+    TakeReport(EmployeeId),
     OpenScreen(EmployeeId),
     CloseScreen(EmployeeId),
     /// 회의를 소집함. 퇴근한 사람은 출근시킴.
@@ -127,6 +129,36 @@ pub enum Presence {
     Unknown,
 }
 
+/// 나를 기다리는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    Approval,
+    /// 도구 화면에서만 답할 수 있음.
+    Question,
+    Done,
+    Trouble,
+}
+
+/// `asked`는 버튼으로 답할 수 있는 결재가 있는지.
+fn waits(failed: bool, asked: bool, screen: ScreenWish, presence: &Presence) -> Option<Wait> {
+    if asked && *presence == Presence::Waiting {
+        return Some(Wait::Approval);
+    }
+    if let ScreenWish::Open {
+        why: Why::FirstStart | Why::NoButtons,
+    } = screen
+    {
+        return Some(Wait::Question);
+    }
+    match presence {
+        _ if failed => Some(Wait::Trouble),
+        Presence::Waiting => Some(Wait::Approval),
+        Presence::Done => Some(Wait::Done),
+        Presence::Trouble => Some(Wait::Trouble),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenWish {
     Closed,
@@ -163,6 +195,15 @@ pub struct Desk {
     pub needs_restart: bool,
     /// 출근하지 못한 까닭.
     pub failed: Option<String>,
+    /// 나를 기다리기 시작한 때. 막 기다리기 시작했으면 아직 없음.
+    pub since: Option<Instant>,
+}
+
+impl Desk {
+    pub fn waits(&self) -> Option<Wait> {
+        let asked = self.chat.open_ask().is_some();
+        waits(self.failed.is_some(), asked, self.screen, &self.presence)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,7 +219,7 @@ pub struct View {
     pub folder: PathBuf,
     pub notes: String,
     pub desks: Vec<Desk>,
-    /// 나를 기다리는 직원 수: Waiting, Done, Trouble.
+    /// 나를 기다리는 직원과 회의 수.
     pub waiting: usize,
     pub core: CoreState,
     pub save_error: Option<String>,
@@ -325,7 +366,9 @@ struct Seat {
     unsent: Vec<Unsent>,
     needs_restart: bool,
     failed: Option<String>,
-    replies: HashMap<AskId, oneshot::Sender<Answer>>,
+    /// 답을 기다리는 결재와 그것이 온 때.
+    replies: HashMap<AskId, (Instant, oneshot::Sender<Answer>)>,
+    waiting: Option<(Wait, Instant)>,
     /// 차례를 기다리는 말. 한 직원에게는 하나씩 보냄.
     outbox: VecDeque<String>,
     /// 방금 결재에 답함. 묻던 화면이 닫힐 때까지 글을 보내지 않음.
@@ -333,6 +376,8 @@ struct Seat {
     sending: Option<String>,
     /// 마지막으로 받은 말이 회의 차례임. 끝나도 나에게 보고하러 오지 않음.
     met: bool,
+    /// 지금의 "다 했음"을 사람이 이미 봤음.
+    taken: bool,
 }
 
 impl Seat {
@@ -348,10 +393,12 @@ impl Seat {
             needs_restart: false,
             failed: None,
             replies: HashMap::new(),
+            waiting: None,
             outbox: VecDeque::new(),
             answered: None,
             sending: None,
             met: false,
+            taken: false,
         }
     }
 
@@ -409,11 +456,26 @@ impl Seat {
                 doing: self.doing(),
             },
             "blocked" => Presence::Waiting,
-            "done" if self.met => Presence::Idle,
+            "done" if self.met || self.taken => Presence::Idle,
             "done" => Presence::Done,
             "error" => Presence::Trouble,
             _ => Presence::Unknown,
         }
+    }
+
+    fn waits(&self, core: CoreState) -> Option<Wait> {
+        let asked = !self.replies.is_empty();
+        let presence = self.presence(core);
+        waits(self.failed.is_some(), asked, self.screen, &presence)
+    }
+
+    fn since(&self, core: CoreState) -> Option<Instant> {
+        let wait = self.waits(core)?;
+        let asked = self.replies.values().map(|(at, _)| *at).min();
+        if wait == Wait::Approval && asked.is_some() {
+            return asked;
+        }
+        self.waiting.filter(|(w, _)| *w == wait).map(|(_, at)| at)
     }
 
     /// 상태를 말하기 전에는 폴더를 믿을지 묻는 화면일 수 있음. 글과 엔터가 그 답이 되면 안 됨.
@@ -445,6 +507,7 @@ impl Seat {
     fn set_status(&mut self, status: Option<Status>, now: Instant) {
         let Some(live) = &mut self.live else { return };
         let was_blocked = live.is_blocked();
+        self.taken &= status.as_ref().is_none_or(|s| s.state == "done");
         live.reported |= status.is_some();
         live.status = status;
         self.answered = None;
@@ -598,6 +661,12 @@ impl Company {
             Order::ReadReport(number) => self.with_number(number, |m| m.read = true),
             Order::MeetAgain { number, text } => self.meet_again(number, text)?,
             Order::Answer { to, ask, answer } => self.answer(&to, ask, answer),
+            Order::TakeReport(id) => {
+                let state = self.state;
+                if let Some(s) = self.seats.get_mut(&id) {
+                    s.taken |= s.presence(state) == Presence::Done;
+                }
+            }
             Order::OpenScreen(id) => {
                 if let Some(s) = self.seats.get_mut(&id).filter(|s| s.live.is_some()) {
                     s.screen = ScreenWish::Open { why: Why::Asked };
@@ -961,7 +1030,7 @@ impl Company {
         let Some(seat) = self.seats.get_mut(id) else {
             return;
         };
-        let Some(reply) = seat.replies.remove(&ask) else {
+        let Some((_, reply)) = seat.replies.remove(&ask) else {
             return;
         };
         if let Some(live) = &mut seat.live
@@ -1175,7 +1244,7 @@ impl Company {
                     seat.open(Why::NoButtons);
                     return;
                 }
-                seat.replies.insert(id, reply);
+                seat.replies.insert(id, (self.now, reply));
                 self.record(&employee, Entry::Asked { id, ask });
             }
             Incoming::AskGone { employee, id } => {
@@ -1230,6 +1299,12 @@ impl Company {
         }
         for id in free {
             self.send_next(&id);
+        }
+        for seat in self.seats.values_mut() {
+            let wait = seat.waits(self.state);
+            if seat.waiting.map(|(w, _)| w) != wait {
+                seat.waiting = wait.map(|w| (w, now));
+            }
         }
         self.watch_meeting();
     }
@@ -1335,6 +1410,7 @@ impl Company {
                     unsent: s.unsent.clone(),
                     needs_restart: s.needs_restart,
                     failed: s.failed.clone(),
+                    since: s.since(self.state),
                 })
             })
             .collect();
@@ -1342,7 +1418,7 @@ impl Company {
             name: self.file.name.clone(),
             folder: self.file.folder.clone(),
             notes: self.file.notes.clone(),
-            waiting: desks.iter().filter(|d| is_waiting(&d.presence)).count() + self.calls(),
+            waiting: desks.iter().filter(|d| d.waits().is_some()).count() + self.calls(),
             desks,
             core: self.state,
             save_error: self.save_error.clone(),
@@ -1361,15 +1437,13 @@ impl Company {
     }
 
     pub fn counts(&self) -> Counts {
-        let all: Vec<_> = self
-            .seats
-            .values()
-            .map(|s| s.presence(self.state))
-            .collect();
+        let seats = || self.seats.values();
+        let waiting = seats().filter(|s| s.waits(self.state).is_some()).count();
+        let all: Vec<_> = seats().map(|s| s.presence(self.state)).collect();
         let working = |p: &&Presence| matches!(p, Presence::Working { .. });
         Counts {
             name: self.file.name.clone(),
-            waiting: all.iter().filter(|p| is_waiting(p)).count() + self.calls(),
+            waiting: waiting + self.calls(),
             working: all.iter().filter(working).count(),
             staff: all.len(),
         }
@@ -1389,10 +1463,6 @@ impl Company {
 
 fn is_command(text: &str) -> bool {
     text.starts_with('/')
-}
-
-fn is_waiting(p: &Presence) -> bool {
-    matches!(p, Presence::Waiting | Presence::Done | Presence::Trouble)
 }
 
 fn answered(id: AskId, answer: Answered) -> Entry {

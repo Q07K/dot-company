@@ -6,7 +6,7 @@ use crate::{
 };
 use dot_core::{
     chat::Item,
-    company::{Desk, Presence, ScreenWish, Why},
+    company::{Desk, Presence, Wait},
     meeting::Meeting,
 };
 use eframe::egui::{
@@ -24,29 +24,8 @@ const CUT: i32 = 31;
 /// 이보다 멀리 끌어야 사무실이 움직임.
 const TREMBLE: f32 = 6.0;
 
-/// 나를 기다리는 까닭.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wait {
-    Approval,
-    Question,
-    Done,
-    Trouble,
-}
-
 pub fn waits(d: &Desk) -> Option<Wait> {
-    if let ScreenWish::Open {
-        why: Why::FirstStart | Why::NoButtons,
-    } = d.screen
-    {
-        return Some(Wait::Question);
-    }
-    match d.presence {
-        _ if d.failed.is_some() => Some(Wait::Trouble),
-        Presence::Waiting => Some(Wait::Approval),
-        Presence::Done => Some(Wait::Done),
-        Presence::Trouble => Some(Wait::Trouble),
-        _ => None,
-    }
+    d.waits()
 }
 
 /// 직원의 마지막 말 첫 줄.
@@ -132,6 +111,41 @@ pub enum Click {
 }
 
 impl Office {
+    /// 자리에 맞는 그림을 만들어 둠. 위에서 가린 칸 수를 돌려줌.
+    fn draw(&mut self, ui: &Ui, area: Vec2, people: Vec<Person>, dark: bool) -> i32 {
+        let (wide, tall) = (area.x.ceil() as i32, area.y.ceil() as i32);
+        let cut = (art::PLAN.1 - tall).clamp(0, CUT);
+        let scene = Scene {
+            size: (wide.max(art::PLAN.0), tall.max(art::PLAN.1 - CUT)),
+            cut,
+            people,
+            dark,
+        };
+        if self.drawn.as_ref().is_none_or(|(s, _)| *s != scene) {
+            let image = art::office(&scene);
+            let t = ui
+                .ctx()
+                .load_texture("office", image, TextureOptions::NEAREST);
+            self.drawn = Some((scene, t));
+        }
+        cut
+    }
+
+    /// 다른 방 뒤로 어둡게 보이는 사무실. 끌거나 누를 수 없음.
+    pub fn behind(&mut self, ui: &Ui, desks: &[Desk], meeting: Option<&Meeting>) {
+        let area = ui.available_rect_before_wrap();
+        self.area = Some(area);
+        self.draw(ui, area.size() / SCALE, places(desks, meeting), true);
+        let Some((scene, texture)) = &self.drawn else {
+            return;
+        };
+        let size = vec2(scene.size.0 as f32, scene.size.1 as f32) * SCALE;
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let p = ui.painter().with_clip_rect(area);
+        let rect = Rect::from_min_size(area.min.round(), size);
+        p.image(texture.id(), rect, uv, Color32::WHITE);
+    }
+
     /// 남은 자리를 모두 씀. `whole`은 오른쪽 칸에 가린 데까지의 너비. 가린 곳은 끌어서 봄.
     pub fn ui(
         &mut self,
@@ -145,21 +159,7 @@ impl Office {
         let find = chosen != self.shown;
         self.shown = chosen;
         let area = vec2(whole, ui.available_height()) / SCALE;
-        let (wide, tall) = (area.x.ceil() as i32, area.y.ceil() as i32);
-        let cut = (art::PLAN.1 - tall).clamp(0, CUT);
-        let scene = Scene {
-            size: (wide.max(art::PLAN.0), tall.max(art::PLAN.1 - CUT)),
-            cut,
-            people: places(desks, sign.meeting),
-            dark: sign.dark,
-        };
-        if self.drawn.as_ref().is_none_or(|(s, _)| *s != scene) {
-            let image = art::office(&scene);
-            let t = ui
-                .ctx()
-                .load_texture("office", image, TextureOptions::NEAREST);
-            self.drawn = Some((scene, t));
-        }
+        let cut = self.draw(ui, area, places(desks, sign.meeting), sign.dark);
         let (scene, texture) = self.drawn.as_ref()?;
         let size = vec2(scene.size.0 as f32, scene.size.1 as f32) * SCALE;
         // 그림은 창보다 한 칸까지 클 수 있음. 그만큼 끌려 움직이지 않게 함

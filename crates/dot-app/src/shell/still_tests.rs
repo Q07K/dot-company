@@ -51,10 +51,15 @@ fn screens() -> Vec<(&'static str, H)> {
     let mut all = vec![
         ("news", news),
         ("list", list),
-        ("chat", show(building(1, asked))),
+        ("chat", show(building(1, asked.clone()))),
         ("hire", hire),
         ("info", info),
     ];
+    let mut denying = super::inbox_tests::inbox(building(1, asked));
+    denying.get_by_label("거절").click();
+    denying.run_steps(3);
+    all.push(("inbox-deny", denying));
+    all.push(("inbox", super::inbox_tests::inbox(done_meeting())));
     all.extend(rooms());
     all.extend(tool_rooms());
     all.extend(empty_views().into_iter().map(|(n, v)| (n, show(v))));

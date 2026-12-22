@@ -656,6 +656,21 @@ pub fn meeting(w: i32, looks: &[usize], talks: Option<usize>) -> ColorImage {
 /// 회의실 안 그림의 높이.
 pub const MEETING: i32 = 41;
 
+/// 서류를 들고 앞에 선 직원의 크기.
+pub const VISITOR: (i32, i32) = (24, 25);
+
+pub fn visitor(look: usize) -> ColorImage {
+    let mut c = Canvas::new(VISITOR.0, VISITOR.1, Color32::TRANSPARENT);
+    c.at.1 = 3;
+    let talk = Pose {
+        talk: true,
+        ..Pose::default()
+    };
+    c.person(0, 0, &LOOKS[look % LOOKS.len()], false, talk);
+    c.report(14, 11);
+    c.image()
+}
+
 /// 얼굴 사진. 18×17칸.
 pub fn face(look: usize) -> ColorImage {
     let mut c = Canvas::new(18, 17, color(0x9db5ae));

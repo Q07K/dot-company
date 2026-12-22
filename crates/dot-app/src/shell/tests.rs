@@ -431,6 +431,7 @@ fn shots() {
         hooks::AskId,
     };
     let dir = PathBuf::from(std::env::var("DOT_SHOTS").unwrap());
+    super::inbox_tests::draw(&dir);
     let id = || AskId(uuid::Uuid::new_v4());
     let prompt = |t: &str| Entry::Hook(Hook::Prompt { text: t.into() });
     let said = |id: &str, t: &str| {
@@ -602,6 +603,11 @@ pub(super) fn rooms() -> Vec<(&'static str, Harness<'static, S>)> {
         ("room-talk", enter(with_meeting(&SAYS[..3]))),
         ("room-report", enter(with_meeting(&SAYS))),
     ]
+}
+
+/// 회의가 끝나 보고서가 온 회사.
+pub(super) fn done_meeting() -> BuildingView {
+    with_meeting(&SAYS)
 }
 
 fn chair(h: &Harness<'static, S>) -> Order {

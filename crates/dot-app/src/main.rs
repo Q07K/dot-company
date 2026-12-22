@@ -3,6 +3,7 @@
 mod approval_card;
 mod art;
 mod chat_view;
+mod inbox_view;
 mod keys;
 mod office_view;
 mod room_view;

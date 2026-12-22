@@ -25,8 +25,8 @@ const SCALE: f32 = 3.0;
 pub enum RoomAction {
     None,
     Order(Order),
-    /// 직원의 채팅으로 감.
-    Visit(EmployeeId),
+    /// 직원이 내민 서류를 보러 감.
+    Paper(EmployeeId),
     Leave,
 }
 
@@ -385,7 +385,7 @@ fn controls(ui: &mut Ui, m: &Meeting, desk: Option<&Desk>, r: &mut Room, action:
         if let Some(d) = desk.filter(|d| d.presence == Presence::Waiting)
             && theme::button(ui, "서류 보기", RED).clicked()
         {
-            *action = RoomAction::Visit(d.employee.id.clone());
+            *action = RoomAction::Paper(d.employee.id.clone());
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let ready = open && m.lines.iter().any(|l| l.who.is_some());
