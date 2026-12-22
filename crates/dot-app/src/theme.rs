@@ -113,6 +113,11 @@ pub fn small(text: impl Into<String>) -> RichText {
         .family(FontFamily::Proportional)
 }
 
+/// 창은 바탕을 칠해 주지 않음. 화면을 그리기 전에 부름.
+pub fn background(ui: &Ui) {
+    ui.painter().rect_filled(ui.max_rect(), 0.0, PAPER);
+}
+
 /// `fill`이 짙으면 밝은 글자를 씀.
 pub fn button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
     button_with(ui, text, fill, Sense::click())

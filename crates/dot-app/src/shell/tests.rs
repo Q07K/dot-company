@@ -48,6 +48,57 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
     }
 }
 
+/// 채팅이 없는 화면들.
+fn empty_views() -> Vec<(&'static str, BuildingView)> {
+    let empty = BuildingView {
+        floors: vec![],
+        at: None,
+        here: None,
+    };
+    let mut nobody = building(1, desk(&[]));
+    nobody.here.as_mut().unwrap().1.desks.clear();
+    let mut opening = building(1, desk(&[]));
+    opening.here = None;
+    opening.floors[0].opening = true;
+    let mut broken = building(1, desk(&[]));
+    broken.here = None;
+    broken.floors[0].broken = Some("herdr-core를 찾지 못했어요".into());
+    vec![
+        ("no-company", empty),
+        ("no-employee", nobody),
+        ("opening", opening),
+        ("broken", broken),
+    ]
+}
+
+/// 시험 도구는 바탕을 칠해 주지만 진짜 창은 칠하지 않음. 진짜 창과 같게 함.
+fn like_window(ctx: &eframe::egui::Context) {
+    crate::theme::set(ctx);
+    ctx.all_styles_mut(|s| s.visuals.panel_fill = eframe::egui::Color32::TRANSPARENT);
+}
+
+/// 화면 한가운데의 바탕색.
+fn middle<T>(h: &Harness<'static, T>) -> Option<eframe::egui::Color32> {
+    let at = h.ctx.content_rect().center();
+    let mut shapes = h.output().shapes.iter().filter_map(|s| match &s.shape {
+        eframe::egui::Shape::Rect(r) if r.rect.contains(at) && r.fill.is_opaque() => Some(r.fill),
+        _ => None,
+    });
+    shapes.next_back()
+}
+
+#[test]
+fn empty_screens_have_a_background() {
+    for (name, view) in empty_views() {
+        assert_eq!(middle(&show(view)), Some(PAPER), "{name}");
+    }
+    let mut h = Harness::builder()
+        .with_context_setup(like_window)
+        .build_ui(|ui| notice(ui, "건물 문을 여는 중이에요"));
+    h.run_steps(2);
+    assert_eq!(middle(&h), Some(PAPER));
+}
+
 struct S {
     shell: Shell,
     view: BuildingView,
@@ -63,7 +114,7 @@ fn show(view: BuildingView) -> Harness<'static, S> {
     let mut h = Harness::builder()
         .with_size([1000.0, 700.0])
         .with_step_dt(0.1)
-        .with_context_setup(crate::theme::set)
+        .with_context_setup(like_window)
         .build_ui_state(
             |ui, s: &mut S| s.done.extend(s.shell.ui(ui, &s.view)),
             state,
@@ -220,6 +271,12 @@ fn shots() {
             let file = format!("{name}-{}.png", size[0]);
             h.render().unwrap().save(dir.join(file)).unwrap();
         }
+    }
+    for (name, view) in empty_views() {
+        let mut h = show(view);
+        h.run_steps(4);
+        let file = format!("empty-{name}.png");
+        h.render().unwrap().save(dir.join(file)).unwrap();
     }
     for hire in [true, false] {
         let mut h = show(building(1, desk(&[])));

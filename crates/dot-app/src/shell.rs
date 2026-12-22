@@ -72,6 +72,7 @@ impl Shell {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, v: &BuildingView) -> Vec<BuildingOrder> {
+        theme::background(ui);
         let mut out = vec![];
         let side = Frame::new().fill(NIGHT).inner_margin(Margin::same(12));
         Panel::left("floors")
@@ -301,6 +302,12 @@ impl Shell {
 }
 
 /// 열지 못한 층이거나 아직 회사가 없음.
+/// 화면 전체에 한마디만 보임.
+pub fn notice(ui: &mut Ui, text: &str) {
+    theme::background(ui);
+    ui.centered_and_justified(|ui| ui.label(text));
+}
+
 fn nobody(ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
     let at = v.floors.iter().find(|f| Some(&f.floor.id) == v.at.as_ref());
     ui.add_space(ui.available_height() * 0.35);

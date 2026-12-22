@@ -64,14 +64,14 @@ impl eframe::App for App {
         crisp(ui.ctx());
         let seen = self.worker.seen();
         if let Some(why) = seen.fatal {
-            ui.centered_and_justified(|ui| ui.label(why));
+            shell::notice(ui, &why);
             return;
         }
         if let Some(why) = seen.refused {
             self.shell.refused = Some(why);
         }
         let Some(view) = seen.view else {
-            ui.centered_and_justified(|ui| ui.label("건물 문을 여는 중이에요"));
+            shell::notice(ui, "건물 문을 여는 중이에요");
             return;
         };
         let want = self.shell.wants_screen(&view);
