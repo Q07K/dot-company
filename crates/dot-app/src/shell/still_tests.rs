@@ -93,6 +93,22 @@ fn every_theme_keeps_everything_in_place() {
             let now = if settings { named(&h) } else { spots(&h) };
             assert_eq!(before, now, "{name}: {}", t.name);
         }
+        // 내 테마에는 할 수 있는 것이 더 있어 버튼이 다름. 나머지는 그대로여야 함
+        let mine = super::theme_tests::mine();
+        let id = mine.id.clone();
+        let all = &mut h.state_mut().view.themes;
+        all.retain(|t| t.id != id);
+        all.push(std::sync::Arc::new(mine));
+        dress(&mut h, &id);
+        let now = if settings { named(&h) } else { spots(&h) };
+        let both = before
+            .iter()
+            .filter(|(n, _)| now.iter().any(|(m, _)| m == n));
+        let both: Vec<_> = both.collect();
+        assert!(both.len() + 1 >= before.len(), "{name}");
+        for spot in both {
+            assert!(now.contains(spot), "{name}: {spot:?}");
+        }
     }
 }
 

@@ -23,7 +23,7 @@ pub(super) fn wearing(mut v: BuildingView, theme: &str) -> BuildingView {
 }
 
 /// 앱에 든 숲속 마을을 복사한 것처럼 보이는 내 테마.
-fn mine() -> Theme {
+pub(super) fn mine() -> Theme {
     let all = themes();
     let mut t = (**all.iter().find(|t| t.id == "forest").unwrap()).clone();
     (t.id, t.name, t.built_in) = ("1234abcd".into(), "내 숲속 마을".into(), false);
@@ -300,4 +300,63 @@ fn png_in_the_theme_folder_becomes_furniture() {
     let t = c.all().iter().find(|t| t.id == id).unwrap();
     assert_eq!(t.art(Part::Cup).px, [Dot::Color([200, 30, 40]); 16]);
     assert_eq!(t.notes, [""; 0]);
+}
+
+#[test]
+fn undo_and_new_name_are_sent() {
+    let mut h = with_mine(&[]);
+    h.get_by_label("되돌리기").click();
+    h.run_steps(3);
+    let undo = BuildingOrder::Theme(ThemeOrder::Undo("1234abcd".into()));
+    assert_eq!(theme_orders(&h), [undo.clone()]);
+    h.get_by_label("고치기").click();
+    h.run_steps(3);
+    let role = eframe::egui::accesskit::Role::TextInput;
+    h.get_by_role_and_label(role, "테마 이름").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::A);
+    h.event(eframe::egui::Event::Text("버섯 마을".into()));
+    h.run_steps(2);
+    h.key_press(eframe::egui::Key::Enter);
+    h.run_steps(3);
+    let name = ThemeOrder::Rename("1234abcd".into(), "버섯 마을".into());
+    assert_eq!(theme_orders(&h), [undo, BuildingOrder::Theme(name)]);
+}
+
+#[test]
+fn color_bar_saves_once_when_let_go_and_moves_nothing() {
+    use eframe::egui::{Event, Modifiers, PointerButton, accesskit::Role, pos2};
+    let mut h = with_mine(&[]);
+    h.get_by_label("고치기").click();
+    h.run_steps(3);
+    let places =
+        |h: &H| ["색상", "채도", "밝기"].map(|n| h.get_by_role_and_label(Role::Slider, n).rect());
+    let before = places(&h);
+    let bar = before[0];
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let at = |part: f32| pos2(bar.left() + bar.width() * part, bar.center().y);
+    h.event(Event::PointerMoved(at(0.2)));
+    h.run_steps(1);
+    h.event(button(at(0.2), true));
+    h.run_steps(1);
+    for part in [0.3, 0.4, 0.5, 0.6] {
+        h.event(Event::PointerMoved(at(part)));
+        h.run_steps(1);
+        assert_eq!(places(&h), before);
+    }
+    assert_eq!(theme_orders(&h), []);
+    h.event(button(at(0.6), false));
+    h.run_steps(3);
+    let orders = theme_orders(&h);
+    let [BuildingOrder::Theme(ThemeOrder::Paint(_, _, [r, _, b]))] = orders[..] else {
+        panic!("{orders:?}");
+    };
+    // 막대의 가운데를 지나면 파란 쪽
+    assert!(b > r);
+    assert_eq!(places(&h), before);
 }

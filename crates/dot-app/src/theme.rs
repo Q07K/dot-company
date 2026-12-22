@@ -410,3 +410,34 @@ pub fn check(ui: &mut Ui, on: &mut bool, text: &str, font: FontId) -> Response {
     p.galley(at.round(), galley, color);
     r
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dot_core::themes::{Closet, contrast};
+
+    /// 버튼과 꼬리표의 글. 사람이 넣은 아무 색에서도 지켜지는 것은
+    /// `themes.rs`의 `PAIRS`가 같은 짝(밝은 칸과 초록, 빨강)으로 시험함.
+    #[test]
+    fn words_on_buttons_are_readable_in_every_theme() {
+        let all = Closet::open("no such folder".into(), |_| None);
+        for t in all.all() {
+            WORN.with(|w| w.replace(t.clone()));
+            let ratio =
+                |a: Color32, b: Color32| contrast([a.r(), a.g(), a.b()], [b.r(), b.g(), b.b()]);
+            for fill in [RED, GREEN, CARD, SAND, STONE, MINE, REMOVED, SHADE] {
+                let r = ratio(on(fill), fill.into());
+                assert!(r >= 4.5, "{}: {fill:?} {r}", t.name);
+            }
+            // 층 번호는 크고 굵은 글임
+            assert!(ratio(on(YELLOW), YELLOW.into()) >= 3.0, "{}", t.name);
+            // 허용과 거절은 글을 읽지 않아도 다른 색임
+            let (allow, refuse) = (Color32::from(GREEN), Color32::from(RED));
+            assert!(
+                allow.g() > allow.r() && refuse.r() > refuse.g(),
+                "{}",
+                t.name
+            );
+        }
+    }
+}
