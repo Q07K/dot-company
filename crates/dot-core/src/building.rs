@@ -2,7 +2,7 @@
 
 use crate::{
     company::{Company, Core, Order, Presence, Refused, View},
-    employee::{Employee, EmployeeId},
+    employee::{Employee, EmployeeId, Work},
     herdr::{
         Attached, CoreEvent, HerdrError, Line, Run, find_hc, pipe_for, start_session, stop_session,
         watch,
@@ -578,7 +578,7 @@ impl Building {
                 self.check_tools();
             }
             ToolOrder::RemoveOwn(id) => {
-                if self.is_used(|e| e.tool == ToolId::Own(id.clone())) {
+                if self.is_used(|w| w.tool == ToolId::Own(id.clone())) {
                     return Err(Refused::ToolInUse);
                 }
                 self.change_tools(|t| t.own.retain(|o| o.id != id));
@@ -594,7 +594,7 @@ impl Building {
                 self.ask_model(&id);
             }
             ToolOrder::RemoveModel(id) => {
-                if self.is_used(|e| e.model.as_ref() == Some(&id)) {
+                if self.is_used(|w| w.model.as_ref() == Some(&id)) {
                     return Err(Refused::ToolInUse);
                 }
                 self.change_tools(|t| t.models.retain(|m| m.id != id));
@@ -616,10 +616,13 @@ impl Building {
     }
 
     /// 문 닫은 층까지 모두 봄. 읽지 못한 층이 있으면 쓰는 것으로 봄.
-    fn is_used(&self, by: impl Fn(&Employee) -> bool) -> bool {
+    fn is_used(&self, by: impl Fn(&Work) -> bool) -> bool {
         self.file.floors.iter().any(|f| {
             let file = self.company_file(&f.id);
-            file.map_or(true, |c| c.employees.iter().any(&by))
+            file.map_or(true, |c| {
+                let mut works = c.employees.iter().flat_map(Employee::works);
+                works.any(|w| by(&w))
+            })
         })
     }
 
@@ -788,11 +791,11 @@ impl Building {
             let Some(room) = self.rooms.get(&f.id) else {
                 continue;
             };
-            users.extend(room.company.staff().enumerate().map(|(look, (e, p))| User {
+            users.extend(room.company.staff().map(|(e, p)| User {
                 tool: e.tool.clone(),
                 model: e.model.clone(),
                 floor: f.number,
-                look,
+                look: e.look(),
                 name: e.name.clone(),
                 role: e.role.clone(),
                 presence: p,

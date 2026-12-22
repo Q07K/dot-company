@@ -2,7 +2,7 @@
 type: architecture
 status: 사용 중
 created: 2026-12-22
-related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design/herdr-core-api.md, shared/design/meeting.md, shared/design/tool-connections.md]
+related: [shared/design/employee-management.md, shared/design/floors.md, shared/design/employee-chat.md, shared/design/herdr-core-api.md, shared/design/meeting.md, shared/design/tool-connections.md]
 ---
 
 # 시스템 개요
@@ -23,13 +23,15 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 | `hooks.rs` | 훅을 받는 서버. `127.0.0.1`에만 열고 직원마다 열쇠가 다름 |
 | `chat.rs` | 훅을 채팅 항목으로 바꿈 |
 | `meeting.rs` | 회의 하나. 차례, 동의, 보고서 읽기. 직원과 통신하지 않음 |
-| `store.rs` | 회사, 채팅, 회의를 파일로 저장 |
+| `employee.rs` | 직원과 직무. 역할 글 만들기 |
+| `store.rs` | 회사, 직무, 채팅, 회의를 파일로 저장. 옛 파일의 빈 칸을 채움 |
 | `crates/dot-app` | 화면 |
 | `worker.rs` | 건물을 다른 스레드에서 돌리고 바뀐 모습만 화면에 넘김 |
 | `shell.rs` | 화면 배치: 위 띠, 층, 오른쪽 칸, 대화 상자 |
 | `office_view.rs`, `art.rs` | 사무실과 그 안의 직원, 픽셀 그림 |
 | `theme.rs` | 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
 | `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
+| `staff_view.rs` | 인사팀: 명부, 채용 지원서, 직원 정보, 직무. 처음 권하는 이름과 모습도 여기서 정함 |
 | `inbox_view.rs` | 결재함. 나를 기다리는 일을 모으는 `papers`는 목록과 위 띠의 수도 씀 |
 | `room_view.rs` | 회의실: 소집, 회의, 검토 보고서 |
 | `tools_view.rs` | 도구실: 도구, 모델, 앱 안 터미널. 채용할 때 도구 고르기 |
@@ -41,6 +43,8 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 - 답 받기: Claude Code → 훅 서버 → `Company` → 채팅 → 화면
 - Codex의 답 받기: Codex → `dot-company --tell` → 훅 서버. 그 뒤는 같음
 - 출근: `Tools::launch`가 도구마다 실행 인자와 환경 변수를 만듦 → herdr-core의 `terminal.run`
+- 직원 고치기: 인사팀 → `Company`가 명부에 저장 → 다음 출근 때 역할 파일과 실행 인자에 들어감. 도구나 모델은 퇴근한 뒤에 바뀜
+- 해고: 출근해 있으면 퇴근 → 터미널이 끝난 것을 확인 → 명부에서 뺌
 - 도구실의 터미널: 층과 상관없는 herdr 세션 `dot-tools`에서 엶. 닫으면 세션도 끔
 - 결재: 훅이 답을 기다림 → 결재 요청 칸 → 사람이 누름 → 훅의 답으로 돌려줌. 답이 없으면 Claude Code가 계속 기다림
 - 회의: `Company`가 `Meeting`에서 다음 차례를 받아 직원에게 보냄 → 답이 끝나면(Stop 훅) 회의에 넣음 → 다음 차례
@@ -62,4 +66,6 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 - herdr-core 판올림: `herdr.rs`, `shared/design/herdr-core-api.md`
 - 결재 버튼: 사람이 누르지 않은 허용이 나가지 않는지 `chat_view/tests.rs`와 `shell/inbox_tests.rs`로 확인
 - 기다리는 까닭: `company.rs`의 `waits` 한 곳에서 정함. 목록, 결재함, 층의 수가 모두 따름
+- 저장하는 칸: 옛 파일도 읽히게 `#[serde(default)]`를 붙이고 `store/tests.rs`에 옛 파일 시험을 더함
+- 직원에게 알려 줄 글: `employee.rs`의 `role_text`와 직무 지시 글. `shared/design/employee-management.md`
 - 화면: `shots` 시험이 그림 파일을 만듦. 눈으로 확인

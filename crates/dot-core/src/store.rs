@@ -2,7 +2,7 @@
 
 use crate::{
     chat::Entry,
-    employee::{Employee, EmployeeId},
+    employee::{Employee, EmployeeId, Former, Job},
     meeting::Meeting,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -23,6 +23,23 @@ pub struct CompanyFile {
     /// 이 회사 직원 모두에게 알릴 것.
     pub notes: String,
     pub employees: Vec<Employee>,
+    /// 모든 직원의 직무가 여기에 있음.
+    #[serde(default = "Job::basics")]
+    pub jobs: Vec<Job>,
+    #[serde(default)]
+    pub former: Vec<Former>,
+}
+
+impl CompanyFile {
+    /// 목록에 없는 직무면 지시 글을 비운 채로 더함.
+    pub fn add_job(&mut self, name: &str) {
+        if !self.jobs.iter().any(|j| j.name == name) {
+            self.jobs.push(Job {
+                name: name.into(),
+                text: String::new(),
+            });
+        }
+    }
 }
 
 impl Default for CompanyFile {
@@ -34,6 +51,8 @@ impl Default for CompanyFile {
             folder: PathBuf::new(),
             notes: String::new(),
             employees: vec![],
+            jobs: Job::basics(),
+            former: vec![],
         }
     }
 }
@@ -60,10 +79,16 @@ impl Store {
 
     pub fn load(&self) -> Result<CompanyFile, StoreError> {
         let path = self.dir.join("company.json");
-        let c: CompanyFile = load_json(&path)?.unwrap_or_default();
+        let mut c: CompanyFile = load_json(&path)?.unwrap_or_default();
         if c.version != VERSION {
             return Err(StoreError::Broken { path });
         }
+        // 인사팀이 생기기 전의 직원은 명부의 차례가 모습이었고 직무는 이름뿐이었음
+        for (n, e) in c.employees.iter_mut().enumerate() {
+            e.look.get_or_insert(n);
+        }
+        let roles: Vec<_> = c.employees.iter().map(|e| e.role.clone()).collect();
+        roles.iter().for_each(|r| c.add_job(r));
         Ok(c)
     }
 
@@ -131,6 +156,14 @@ impl Store {
 
     pub fn hook_dir(&self, id: &EmployeeId) -> PathBuf {
         self.dir.join("hooks").join(id.as_str())
+    }
+
+    /// 해고한 직원의 역할 파일과 훅 설정을 지움. 대화 파일은 되찾을 수 있게 그대로 둠.
+    pub fn remove_desk(&self, id: &EmployeeId) -> io::Result<()> {
+        match fs::remove_dir_all(self.hook_dir(id)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        }
     }
 
     fn chat_path(&self, id: &EmployeeId) -> PathBuf {

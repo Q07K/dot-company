@@ -85,8 +85,8 @@ pub fn room(ui: &mut Ui, view: &View, r: &mut Room) -> RoomAction {
 }
 
 fn look(view: &View, id: &EmployeeId) -> usize {
-    let at = view.desks.iter().position(|d| d.employee.id == *id);
-    at.unwrap_or(0)
+    let desk = view.desks.iter().find(|d| d.employee.id == *id);
+    desk.map_or(0, |d| d.employee.look())
 }
 
 fn head(ui: &mut Ui, title: &str, under: &str, action: &mut RoomAction) {
@@ -198,8 +198,8 @@ fn call(ui: &mut Ui, view: &View, r: &mut Room) -> RoomAction {
         .labelled_by(label.id);
         ui.add_space(10.0);
         ui.label(theme::bold("참석자"));
-        for (n, d) in view.desks.iter().enumerate() {
-            attend(ui, n, d, &mut r.picked);
+        for d in &view.desks {
+            attend(ui, d, &mut r.picked);
         }
         ui.label(small("퇴근한 직원은 출근해서 참석해요").color(MUTED));
         ui.add_space(10.0);
@@ -239,12 +239,12 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-fn attend(ui: &mut Ui, look: usize, d: &Desk, picked: &mut Vec<EmployeeId>) {
+fn attend(ui: &mut Ui, d: &Desk, picked: &mut Vec<EmployeeId>) {
     let id = &d.employee.id;
     let mut on = picked.contains(id);
     let full = picked.len() >= SEATS && !on;
     ui.horizontal(|ui| {
-        portrait(ui, look, 1.0);
+        portrait(ui, d.employee.look(), 1.0);
         let row = ui.add_enabled_ui(is_free(d) && !full, |ui| {
             theme::check(
                 ui,

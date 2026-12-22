@@ -5,6 +5,7 @@ use crate::{
     inbox_view::{self, About, Inbox, InboxAction, Key, inbox, papers},
     office_view::{self, Click, Office, Sign, brings_report, portrait, waits},
     room_view::{self, Room, RoomAction, room},
+    staff_view::{self, Staff, StaffAction, staff_room},
     theme::{
         self, CARD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL, YELLOW, small,
     },
@@ -14,9 +15,8 @@ use crate::{
 use dot_core::{
     building::{BuildingOrder, BuildingView, FloorId, FloorView, Stage, ToolsView},
     company::{CoreState, Desk, Order, Presence, ScreenWish, View, Wait},
-    employee::EmployeeId,
+    employee::{EmployeeId, Profile},
     meeting::{Meeting, Pause},
-    tools::ToolId,
 };
 use eframe::egui::{
     Align, Align2, Color32, FontId, Frame, Id, Label, Layout, Margin, Modal, Panel, Rect, Response,
@@ -46,12 +46,6 @@ struct MoveIn {
     picking: Option<Receiver<Option<PathBuf>>>,
 }
 
-/// 채용한 차례로 권하는 이름. 얼굴의 차례와 같음.
-const NAMES: [&str; 12] = [
-    "민트", "팥", "메밀", "콩", "호두", "보리", "두부", "수수", "율무", "참깨", "쑥", "귀리",
-];
-const ROLES: [&str; 3] = ["개발자", "기획자", "조사원"];
-
 /// 오른쪽 칸의 너비.
 const LIST: f32 = 350.0;
 const WELCOME: f32 = 440.0;
@@ -59,24 +53,14 @@ const CHAT: f32 = 540.0;
 
 pub(crate) struct HireForm {
     floor: FloorId,
-    name: String,
-    role: String,
-    tool: ToolId,
-    /// 등록한 모델의 아이디.
-    model: Option<String>,
+    profile: Profile,
 }
 
 impl HireForm {
-    fn new(floor: &FloorId, desks: &[Desk]) -> Self {
-        let taken = |n: &&&str| desks.iter().any(|d| d.employee.name == **n);
-        let mut free = NAMES.iter().skip(desks.len()).chain(&NAMES);
-        let name = free.find(|n| !taken(n)).copied();
+    fn new(floor: &FloorId, view: &View) -> Self {
         Self {
             floor: floor.clone(),
-            name: name.unwrap_or_default().into(),
-            role: ROLES[0].into(),
-            tool: ToolId::default(),
-            model: None,
+            profile: staff_view::newcomer(view),
         }
     }
 }
@@ -98,6 +82,7 @@ struct Announce {
 pub(crate) enum Place {
     #[default]
     Office,
+    Staff,
     Inbox,
     Tools,
 }
@@ -119,6 +104,7 @@ pub struct Shell {
     edit: Option<EditCompany>,
     announce: Option<Announce>,
     pub(crate) rooms: HashMap<FloorId, Room>,
+    pub(crate) staff: HashMap<FloorId, Staff>,
     inboxes: HashMap<FloorId, Inbox>,
     tools: ToolRoom,
     /// 붙어 있는 도구 화면. 앱이 채움.
@@ -135,7 +121,7 @@ impl Shell {
             let ready = matches!(t.stage, Stage::Open | Stage::Ended);
             return ready.then_some(Screen::ToolRoom(t.number));
         }
-        if self.place == Place::Inbox {
+        if self.place != Place::Office {
             return None;
         }
         let (floor, view) = v.here.as_ref()?;
@@ -163,6 +149,9 @@ impl Shell {
         match &v.here {
             Some((floor, view)) if self.place == Place::Inbox => {
                 self.inbox(ui, v, floor, view, &mut out)
+            }
+            Some((floor, view)) if self.place == Place::Staff => {
+                self.staff(ui, v, floor, view, &mut out)
             }
             Some((floor, view)) => self.here(ui, v, floor, view, &mut out),
             None => self.nobody(ui, v, &mut out),
@@ -326,13 +315,13 @@ impl Shell {
             side(ui, CHAT, theme::line(), |ui| {
                 self.room(ui, floor, view, out)
             });
-        } else if let (Some(desk), Some(look)) = (chosen, look) {
+        } else if let Some(desk) = chosen {
             let wide = if self.large { f32::INFINITY } else { CHAT };
             side(ui, wide, theme::line(), |ui| {
-                self.talk(ui, floor, desk, look, out)
+                self.talk(ui, floor, desk, out)
             });
         } else if view.desks.is_empty() {
-            let new = || HireForm::new(floor, &[]);
+            let new = || HireForm::new(floor, view);
             let mut form = self
                 .first_hire
                 .take()
@@ -371,20 +360,14 @@ impl Shell {
                 self.chosen.insert(floor.clone(), id);
             }
             Some(Click::EmptyDesk) => {
-                self.hire = Some(HireForm::new(floor, &view.desks));
+                self.hire = Some(HireForm::new(floor, view));
             }
             None => {}
         }
     }
 
-    fn talk(
-        &mut self,
-        ui: &mut Ui,
-        floor: &FloorId,
-        desk: &Desk,
-        look: usize,
-        out: &mut Vec<BuildingOrder>,
-    ) {
+    fn talk(&mut self, ui: &mut Ui, floor: &FloorId, desk: &Desk, out: &mut Vec<BuildingOrder>) {
+        let look = desk.employee.look();
         let large = self.large;
         let id = desk.employee.id.clone();
         let who = (floor.clone(), id.clone());
@@ -447,9 +430,40 @@ impl Shell {
                 self.place = Place::Office;
                 self.chosen.insert(floor.clone(), id);
             }
-            InboxAction::MeetingRoom => {
-                self.place = Place::Office;
-                self.enter_room(floor);
+            InboxAction::MeetingRoom => self.enter_room(floor),
+        }
+    }
+
+    fn staff(
+        &mut self,
+        ui: &mut Ui,
+        v: &BuildingView,
+        floor: &FloorId,
+        view: &View,
+        out: &mut Vec<BuildingOrder>,
+    ) {
+        // 알릴 것은 이 자리 위에 띄움
+        self.office.area = Some(ui.available_rect_before_wrap());
+        let s = self.staff.entry(floor.clone()).or_default();
+        let actions = ui
+            .push_id(("staff", floor.as_str()), |ui| {
+                staff_room(ui, view, &v.tools, s)
+            })
+            .inner;
+        for a in actions {
+            match a {
+                StaffAction::Order(o) => out.push(BuildingOrder::On(floor.clone(), o)),
+                StaffAction::Visit(id) => {
+                    self.place = Place::Office;
+                    self.chosen.insert(floor.clone(), id);
+                }
+                StaffAction::Draft(id, text) => {
+                    self.talks.entry((floor.clone(), id)).or_default().draft = text;
+                }
+                StaffAction::ToolRoom(tool) => {
+                    self.tools.go(Pick::Tool(tool));
+                    self.place = Place::Tools;
+                }
             }
         }
     }
@@ -462,6 +476,7 @@ impl Shell {
     }
 
     fn enter_room(&mut self, floor: &FloorId) {
+        self.place = Place::Office;
         self.chosen.remove(floor);
         self.rooms.entry(floor.clone()).or_default().open = true;
     }
@@ -499,7 +514,7 @@ impl Shell {
                     ui.label(small(text).color(MUTED));
                 }
                 if theme::button(ui, "새 직원 채용", GREEN).clicked() {
-                    self.hire = Some(HireForm::new(floor, &view.desks));
+                    self.hire = Some(HireForm::new(floor, view));
                 }
             });
         let mut open = None;
@@ -508,7 +523,6 @@ impl Shell {
         let meeting = room_view::current(view);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             theme::keep_bar_room(ui);
-            let desks = || view.desks.iter().enumerate();
             let waiting = inbox_view::papers(view);
             heading(ui, "나를 기다리는 일", waiting.len());
             if waiting.is_empty() {
@@ -516,7 +530,7 @@ impl Shell {
             }
             for p in waiting {
                 match p.about {
-                    About::Staff(n, d, w) if ask_card(ui, n, d, w) => match w {
+                    About::Staff(_, d, w) if ask_card(ui, d, w) => match w {
                         Wait::Approval | Wait::Done => paper = Some(p.key),
                         Wait::Question | Wait::Trouble => open = Some(d),
                     },
@@ -535,17 +549,18 @@ impl Shell {
                 ("퇴근", |p| *p == Presence::Out),
             ];
             for (name, is) in groups {
-                let here: Vec<_> = desks()
-                    .filter(|(_, d)| waits(d).is_none() && is(&d.presence))
-                    .filter(|(_, d)| meets(d) == (name == "회의 중"))
+                let here = view.desks.iter();
+                let here: Vec<_> = here
+                    .filter(|d| waits(d).is_none() && is(&d.presence))
+                    .filter(|d| meets(d) == (name == "회의 중"))
                     .collect();
                 if here.is_empty() {
                     continue;
                 }
                 ui.add_space(8.0);
                 heading(ui, name, here.len());
-                for (n, d) in here {
-                    if row(ui, n, d).clicked() {
+                for d in here {
+                    if row(ui, d).clicked() {
                         open = Some(d);
                     }
                 }
@@ -632,30 +647,31 @@ impl Shell {
         tools: &ToolsView,
         out: &mut Vec<BuildingOrder>,
     ) -> bool {
+        let p = &mut h.profile;
         ui.horizontal_top(|ui| {
-            portrait(ui, view.desks.len(), 4.0);
+            portrait(ui, p.look, 4.0);
             ui.vertical(|ui| {
-                field(ui, "이름", &mut h.name);
-                field(ui, "맡을 일", &mut h.role);
-                ui.horizontal(|ui| {
-                    for role in ROLES {
-                        let fill = if h.role == role { SAND } else { CARD };
-                        if theme::button(ui, role, fill).clicked() {
-                            h.role = role.into();
+                field(ui, "이름", &mut p.name);
+                field(ui, "맡을 일", &mut p.role);
+                ui.horizontal_wrapped(|ui| {
+                    for job in &view.jobs {
+                        let fill = if p.role == job.name { SAND } else { CARD };
+                        if theme::button(ui, &job.name, fill).clicked() {
+                            p.role = job.name.clone();
                         }
                     }
                 });
             });
         });
         ui.add_space(8.0);
-        let trouble = tools_view::choose(ui, tools, &mut h.tool, &mut h.model);
+        let trouble = tools_view::choose(ui, tools, &mut p.tool, &mut p.model);
         ui.add_space(4.0);
-        let ready = !h.name.trim().is_empty() && !h.role.trim().is_empty() && trouble.is_none();
+        let ready = !p.name.trim().is_empty() && !p.role.trim().is_empty() && trouble.is_none();
         let hired = ui.horizontal(|ui| {
             let hired = go(ui, "채용하고 출근", ready);
             // 채용 창을 닫지 않고 두어, 돌아오면 쓰던 것이 남아 있음
             if theme::button(ui, "도구실에서 보기", CARD).clicked() {
-                self.tools.go(Pick::Tool(h.tool.clone()));
+                self.tools.go(Pick::Tool(p.tool.clone()));
                 self.place = Place::Tools;
             }
             hired
@@ -663,13 +679,11 @@ impl Shell {
         if !hired.inner {
             return false;
         }
-        let id = free_id(view);
+        let id = staff_view::free_id(view);
+        (p.name, p.role) = (p.name.trim().into(), p.role.trim().into());
         let hire = Order::Hire {
             id: id.clone(),
-            name: h.name.trim().into(),
-            role: h.role.trim().into(),
-            tool: h.tool.clone(),
-            model: h.model.clone(),
+            profile: p.clone(),
         };
         for o in [hire, Order::ClockIn(id.clone())] {
             out.push(BuildingOrder::On(h.floor.clone(), o));
@@ -796,17 +810,18 @@ fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
             ui.label(theme::title("COMPANY").color(PAPER));
             ui.add_space(20.0);
             let waiting = v.here.as_ref().map(|(_, here)| papers(here).len());
-            // 회사가 없으면 결재함도 없음
-            if waiting.is_none() && *at == Place::Inbox {
+            // 회사가 없으면 인사팀과 결재함도 없음
+            if waiting.is_none() && matches!(at, Place::Staff | Place::Inbox) {
                 *at = Place::Office;
             }
             for (name, place) in [
                 ("사무실", Place::Office),
+                ("인사팀", Place::Staff),
                 ("결재함", Place::Inbox),
                 ("도구실", Place::Tools),
             ] {
                 let count = waiting.filter(|_| place == Place::Inbox);
-                if place == Place::Inbox && count.is_none() {
+                if matches!(place, Place::Staff | Place::Inbox) && waiting.is_none() {
                     continue;
                 }
                 if tab(ui, name, *at == place, count) {
@@ -901,7 +916,7 @@ fn side(ui: &mut Ui, wide: f32, edge: Stroke, body: impl FnOnce(&mut Ui)) {
         .show(ui, body);
 }
 
-fn rule(ui: &mut Ui) {
+pub(crate) fn rule(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
     let r = Rect::from_center_size(r.center().round(), vec2(r.width(), 3.0));
     ui.painter().rect_filled(r, 0.0, INK);
@@ -912,7 +927,7 @@ fn heading(ui: &mut Ui, name: &str, count: usize) {
 }
 
 /// 나를 기다리는 직원 한 명. 버튼을 누르면 true.
-fn ask_card(ui: &mut Ui, look: usize, d: &Desk, w: Wait) -> bool {
+fn ask_card(ui: &mut Ui, d: &Desk, w: Wait) -> bool {
     let (kind, text) = office_view::reason(d, w);
     let (word, fill) = match w {
         Wait::Approval => ("서류 보기", RED),
@@ -923,7 +938,7 @@ fn ask_card(ui: &mut Ui, look: usize, d: &Desk, w: Wait) -> bool {
     let card = theme::boxed(CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            portrait(ui, look, 2.0);
+            portrait(ui, d.employee.look(), 2.0);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(theme::bold(&d.employee.name));
@@ -952,7 +967,8 @@ fn meeting_card(ui: &mut Ui, view: &View, m: &Meeting) -> bool {
     let look = view
         .desks
         .iter()
-        .position(|d| Some(&d.employee.id) == writer);
+        .find(|d| Some(&d.employee.id) == writer)
+        .map(|d| d.employee.look());
     let card = theme::boxed(CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
@@ -975,7 +991,7 @@ fn meeting_card(ui: &mut Ui, view: &View, m: &Meeting) -> bool {
 }
 
 /// 직원 한 줄. 아무 데나 누르면 채팅이 열림.
-fn row(ui: &mut Ui, look: usize, d: &Desk) -> Response {
+fn row(ui: &mut Ui, d: &Desk) -> Response {
     let (word, color) = chat_view::presence(&d.presence);
     let size = vec2(ui.available_width(), 46.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
@@ -989,7 +1005,7 @@ fn row(ui: &mut Ui, look: usize, d: &Desk) -> Response {
     let inside = UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 3.0)));
     ui.scope_builder(inside, |ui| {
         ui.horizontal(|ui| {
-            portrait(ui, look, 2.0);
+            portrait(ui, d.employee.look(), 2.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
@@ -1057,15 +1073,6 @@ fn lift(ui: &mut Ui, f: &FloorView, here: bool, out: &mut Vec<BuildingOrder>) {
             BuildingOrder::GoTo(id)
         });
     }
-}
-
-/// 아직 아무도 쓰지 않는 아이디. 화면에는 보이지 않음.
-fn free_id(view: &View) -> EmployeeId {
-    let ids = (1..).filter_map(|n| EmployeeId::new(&format!("staff-{n}")));
-    let taken = |id: &EmployeeId| view.desks.iter().any(|d| d.employee.id == *id);
-    ids.into_iter()
-        .find(|id| !taken(id))
-        .expect("번호는 끝이 없음")
 }
 
 /// 회사를 들였으면 true.
@@ -1157,6 +1164,9 @@ mod tests;
 
 #[cfg(test)]
 mod inbox_tests;
+
+#[cfg(test)]
+mod staff_tests;
 
 #[cfg(test)]
 mod still_tests;

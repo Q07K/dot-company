@@ -1,5 +1,5 @@
 use super::*;
-use crate::employee::Employee;
+use crate::employee::{Employee, Job};
 use std::io::Write;
 
 fn notice(text: &str) -> Entry {
@@ -71,4 +71,60 @@ fn broken_company_file_is_kept() {
         assert!(matches!(store.load(), Err(StoreError::Broken { path: p }) if p == path));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
     }
+}
+
+/// 인사팀이 생기기 전의 파일.
+fn old_file(dir: &std::path::Path, roles: &[&str]) {
+    let employees: Vec<_> = roles.iter().enumerate().map(|(n, role)| {
+        serde_json::json!({
+            "id": format!("staff-{}", n + 1), "name": "쑥", "role": role,
+            "session": "8f14e45f-ceea-467f-a0e6-1b2c3d4e5f60", "has_talked": true, "hook_token": "a",
+        })
+    }).collect();
+    let file = serde_json::json!({
+        "version": 1, "hook_port": null, "name": "도토리상점", "folder": "D:/work", "notes": "",
+        "employees": employees,
+    });
+    std::fs::write(dir.join("company.json"), file.to_string()).unwrap();
+}
+
+#[test]
+fn old_employees_keep_their_faces() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().into()).unwrap();
+    old_file(dir.path(), &["개발자", "조사원", "개발자"]);
+    let looks: Vec<_> = store
+        .load()
+        .unwrap()
+        .employees
+        .iter()
+        .map(|e| e.look())
+        .collect();
+    assert_eq!(looks, [0, 1, 2]);
+}
+
+#[test]
+fn every_role_has_a_job_even_in_an_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().into()).unwrap();
+    old_file(dir.path(), &["결제 담당", "개발자", "결제 담당"]);
+    let jobs = store.load().unwrap().jobs;
+    let mine: Vec<_> = jobs.iter().filter(|j| j.name == "결제 담당").collect();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].text, "");
+    assert_eq!(jobs[..jobs.len() - 1], Job::basics());
+}
+
+#[test]
+fn removed_desk_leaves_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().into()).unwrap();
+    store.append(&ssuk(), &notice("하나")).unwrap();
+    std::fs::create_dir_all(store.hook_dir(&ssuk())).unwrap();
+    std::fs::write(store.hook_dir(&ssuk()).join("role.md"), "역할").unwrap();
+    store.remove_desk(&ssuk()).unwrap();
+    // 없는 것을 지워도 괜찮음
+    store.remove_desk(&ssuk()).unwrap();
+    assert!(!store.hook_dir(&ssuk()).exists());
+    assert_eq!(store.entries(&ssuk()).unwrap(), [notice("하나")]);
 }

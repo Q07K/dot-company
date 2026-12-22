@@ -38,17 +38,87 @@ impl fmt::Display for EmployeeId {
     }
 }
 
+/// 직무. 회사마다 따로 두고 이름이 겹치지 않음. 지시 글의 원본은 여기 하나임.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    pub name: String,
+    pub text: String,
+}
+
+impl Job {
+    /// 새 회사가 처음 갖는 직무.
+    pub fn basics() -> Vec<Self> {
+        let all = [
+            (
+                "개발자",
+                "요청받은 범위만 고친다.\n고친 뒤에는 테스트를 돌린다.\n막히면 추측하지 말고 물어본다.",
+            ),
+            (
+                "기획자",
+                "무엇을 왜 하는지부터 정리한다.\n정할 것은 고를 수 있게 둘이나 셋으로 나눠 묻는다.\n시키지 않으면 파일을 고치지 않는다.",
+            ),
+            (
+                "조사원",
+                "확인한 것과 추측한 것을 나눠 적는다.\n어디에서 봤는지 함께 적는다.\n시키지 않으면 파일을 고치지 않는다.",
+            ),
+        ];
+        let job = |(name, text): (&str, &str)| Self {
+            name: name.into(),
+            text: text.into(),
+        };
+        all.map(job).into()
+    }
+}
+
+/// 무엇으로 일하는지. `model`은 사용자가 띄운 모델의 아이디이고, 없으면 도구의 모델.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    pub tool: ToolId,
+    pub model: Option<String>,
+}
+
+/// 사람이 정하는 것.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub look: usize,
+    pub role: String,
+    pub dept: String,
+    pub tool: ToolId,
+    pub model: Option<String>,
+    pub ask_always: bool,
+}
+
+/// 해고한 직원. 아이디를 다시 쓰면 새 직원이 옛 대화를 이어받으므로 남겨 둠.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Former {
+    pub id: EmployeeId,
+    pub name: String,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Employee {
     pub id: EmployeeId,
     pub name: String,
+    /// 몇 번째 모습인지. 고르지 않던 때에 채용한 직원은 읽을 때 명부의 차례로 채움.
+    #[serde(default)]
+    pub look: Option<usize>,
+    /// 직무의 이름. 지시 글은 회사의 `Job`에 있음.
     pub role: String,
+    #[serde(default)]
+    pub dept: String,
+    /// 고치거나 실행할 때마다 물음. 아니면 도구의 설정을 따름.
+    #[serde(default)]
+    pub ask_always: bool,
     /// 무엇으로 일하는지. 없던 때에 채용한 직원은 Claude Code임.
     #[serde(default)]
     pub tool: ToolId,
     /// 사용자가 띄운 모델의 아이디. 없으면 도구의 모델.
     #[serde(default)]
     pub model: Option<String>,
+    /// 일하는 중에 바꾼 것. 퇴근하면 `tool`과 `model`이 됨.
+    #[serde(default)]
+    pub next: Option<Work>,
     /// 도구의 대화 번호.
     pub session: Uuid,
     /// 한 번도 말하지 않은 대화는 이어 갈 수 없음.
@@ -64,25 +134,93 @@ impl Employee {
         Self {
             id,
             name,
+            look: Some(0),
             role,
+            dept: String::new(),
+            ask_always: false,
             tool: ToolId::default(),
             model: None,
+            next: None,
             session: Uuid::new_v4(),
             has_talked: false,
             hook_token: Uuid::new_v4().simple().to_string(),
             hook_port: None,
         }
     }
+
+    pub fn look(&self) -> usize {
+        self.look.unwrap_or(0)
+    }
+
+    pub fn work(&self) -> Work {
+        Work {
+            tool: self.tool.clone(),
+            model: self.model.clone(),
+        }
+    }
+
+    /// 지금 쓰는 것과 다음에 쓸 것.
+    pub fn works(&self) -> impl Iterator<Item = Work> {
+        [Some(self.work()), self.next.clone()].into_iter().flatten()
+    }
+
+    /// 사람이 정해 둔 것. 도구와 모델은 다음 출근에 쓸 것임.
+    pub fn profile(&self) -> Profile {
+        let work = self.next.clone().unwrap_or_else(|| self.work());
+        Profile {
+            name: self.name.clone(),
+            look: self.look(),
+            role: self.role.clone(),
+            dept: self.dept.clone(),
+            tool: work.tool,
+            model: work.model,
+            ask_always: self.ask_always,
+        }
+    }
+
+    /// 도구와 모델은 `next`에 둠.
+    pub fn set(&mut self, p: Profile) {
+        self.name = p.name;
+        self.look = Some(p.look);
+        self.role = p.role;
+        self.dept = p.dept;
+        self.ask_always = p.ask_always;
+        let work = Work {
+            tool: p.tool,
+            model: p.model,
+        };
+        self.next = Some(work).filter(|w| *w != self.work());
+    }
+
+    /// 바꾼 도구나 모델로 넘어감. 다른 도구의 대화는 이어 갈 수 없고,
+    /// 다른 모델로 지난 대화가 저절로 가지 않게 새 대화로 시작함.
+    pub fn move_on(&mut self) {
+        if let Some(w) = self.next.take() {
+            (self.tool, self.model) = (w.tool, w.model);
+            self.start_over();
+        }
+    }
+
+    /// 지난 대화를 잇지 않게 함.
+    pub fn start_over(&mut self) {
+        self.session = Uuid::new_v4();
+        self.has_talked = false;
+    }
 }
 
-/// 도구에 알려 줄 이름과 직무. `notes`는 회사 직원 모두에게 알릴 것.
-pub fn role_text(e: &Employee, notes: &str) -> String {
+/// 도구에 알려 줄 이름과 직무. `job`은 직무의 지시 글, `notes`는 회사 직원 모두에게 알릴 것.
+pub fn role_text(e: &Employee, job: &str, notes: &str) -> String {
     let mut role = format!(
         "당신의 이름은 {}이고 직무는 {}입니다. 사용자는 당신에게 일을 맡기는 사장입니다.\n",
         e.name, e.role
     );
-    if !notes.trim().is_empty() {
-        role += &format!("\n# 모두에게 알릴 것\n\n{}\n", notes.trim());
+    if !e.dept.trim().is_empty() {
+        role += &format!("부서는 {}입니다.\n", e.dept.trim());
+    }
+    for (title, text) in [("직무에서 지킬 것", job), ("모두에게 알릴 것", notes)] {
+        if !text.trim().is_empty() {
+            role += &format!("\n# {title}\n\n{}\n", text.trim());
+        }
     }
     role
 }

@@ -5,17 +5,11 @@ use serde_json::{Value, json};
 const SESSION: &str = "8f14e45f-ceea-467f-a0e6-1b2c3d4e5f60";
 
 fn ssuk() -> Employee {
-    Employee {
-        id: EmployeeId::new("ssuk").unwrap(),
-        name: "쑥".into(),
-        role: "개발자".into(),
-        tool: Default::default(),
-        model: None,
-        session: SESSION.parse().unwrap(),
-        has_talked: false,
-        hook_token: "열쇠아님-abc123".into(),
-        hook_port: None,
-    }
+    let id = EmployeeId::new("ssuk").unwrap();
+    let mut e = Employee::new(id, "쑥".into(), "개발자".into());
+    e.session = SESSION.parse().unwrap();
+    e.hook_token = "열쇠아님-abc123".into();
+    e
 }
 
 fn hook(name: &str, more: Value) -> Hook {
@@ -64,23 +58,11 @@ fn first_launch_and_resume() {
 }
 
 #[test]
-fn role_file_has_company_notes() {
+fn role_file_has_the_role_text() {
     let dir = tempfile::tempdir().unwrap();
-    let f = write_hook_files(
-        dir.path(),
-        "테스트를 먼저 쓸 것",
-        &ssuk(),
-        4100,
-        &Default::default(),
-    )
-    .unwrap();
-    let role = std::fs::read_to_string(&f.role).unwrap();
-    for part in ["쑥", "개발자", "모두에게 알릴 것", "테스트를 먼저 쓸 것"] {
-        assert!(role.contains(part), "{part}: {role}");
-    }
-    let f = write_hook_files(dir.path(), "  \n", &ssuk(), 4100, &Default::default()).unwrap();
-    let role = std::fs::read_to_string(&f.role).unwrap();
-    assert!(!role.contains("모두에게 알릴 것"), "{role}");
+    let role = "당신의 이름은 쑥";
+    let f = write_hook_files(dir.path(), role, &ssuk(), 4100, &Default::default()).unwrap();
+    assert_eq!(std::fs::read_to_string(&f.role).unwrap(), role);
 }
 
 #[test]

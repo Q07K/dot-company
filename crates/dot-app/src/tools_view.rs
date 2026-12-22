@@ -73,7 +73,7 @@ impl ToolRoom {
 }
 
 /// 이 도구로 일할 수 없는 까닭. 아직 확인하지 못했으면 막지 않음.
-fn trouble(v: &ToolsView, tool: &ToolId, model: Option<&str>) -> Option<&'static str> {
+pub fn trouble(v: &ToolsView, tool: &ToolId, model: Option<&str>) -> Option<&'static str> {
     let state = v.states.tools.get(tool)?;
     match () {
         () if state.program.is_none() => Some("이 컴퓨터에서 찾지 못했어요"),
@@ -121,9 +121,28 @@ pub fn choose(
             }
         });
     }
-    let trouble = trouble(v, tool, model.as_deref());
+    let wide = ui.available_width();
+    // 다른 도구를 골라 글의 줄 수가 달라져도 아래가 밀리지 않게, 가장 긴 글의 자리를 비워 둠
+    let tall = |t: &ToolId, m: Option<&str>| {
+        let font = eframe::egui::FontId::proportional(theme::SMALL);
+        let (text, _) = how_it_works(v, t, m);
+        ui.painter().layout(text, font, MUTED, wide).size().y
+    };
+    let all = v.tools.all();
+    let all = all.iter().flat_map(|t| [tall(t, None), tall(t, Some(""))]);
+    let tall = all.fold(0.0, f32::max);
+    let (text, color) = how_it_works(v, tool, model.as_deref());
+    ui.allocate_ui(vec2(wide, tall), |ui| {
+        ui.set_min_height(tall);
+        ui.add(Label::new(small(text).color(color)).wrap());
+    });
+    trouble(v, tool, model.as_deref())
+}
+
+/// 고른 도구와 모델로 어떻게 일하는지, 또는 일할 수 없는 까닭.
+fn how_it_works(v: &ToolsView, tool: &ToolId, model: Option<&str>) -> (String, Color32) {
     let name = v.tools.name(tool);
-    let (text, color) = match trouble {
+    match trouble(v, tool, model) {
         Some(why) => (format!("{name}: {why}"), RED),
         None if model.is_some() => ("내 로그인을 쓰지 않고 이 모델로만 일해요".into(), MUTED),
         None if tool.answers() => (format!("{name}의 로그인과 설정으로 일해요"), MUTED),
@@ -131,9 +150,7 @@ pub fn choose(
             "답이 채팅으로 오지 않아 도구 화면에서 이야기해요".into(),
             MUTED,
         ),
-    };
-    ui.label(small(text).color(color));
-    trouble
+    }
 }
 
 pub fn tool_room(

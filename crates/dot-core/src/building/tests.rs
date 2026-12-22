@@ -3,7 +3,7 @@ use crate::tools::{Fit, Setup, ToolId, ToolOrder};
 use crate::{
     company::{
         Presence,
-        tests::{FakeCore, hire, hire_with, id, terminal},
+        tests::{FakeCore, hire, hire_with, id, profile, terminal},
     },
     herdr::Status,
 };
@@ -453,6 +453,30 @@ async fn model_in_use_on_any_floor_cannot_be_removed() {
     let gone = b.tool(ToolOrder::RemoveModel(m.id)).await;
     assert_eq!(gone, Err(Refused::ToolInUse));
     assert_eq!(b.tools().tools.models.len(), 1);
+}
+
+#[tokio::test]
+async fn model_an_employee_will_move_to_cannot_be_removed() {
+    let mut b = Bench::new().await;
+    let f = b.move_in("a").await;
+    b.tool(ToolOrder::AddModel {
+        name: "집 서버".into(),
+        address: "http://localhost:1".into(),
+        model: "qwen".into(),
+    })
+    .await
+    .unwrap();
+    let m = b.tools().tools.models[0].id.clone();
+    b.ssuk(&f, "idle").await;
+    // 일하는 중에 고치면 다음 출근부터 그 모델을 씀
+    let edit = Order::Edit {
+        id: id("ssuk"),
+        profile: profile(ToolId::Claude, Some(m.clone())),
+    };
+    b.on_floor(&f, edit).await.unwrap();
+    assert_eq!(b.tools().users[0].model, None);
+    let gone = b.tool(ToolOrder::RemoveModel(m)).await;
+    assert_eq!(gone, Err(Refused::ToolInUse));
 }
 
 #[tokio::test]

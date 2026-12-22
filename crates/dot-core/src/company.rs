@@ -5,7 +5,7 @@
 use crate::{
     chat::{Answered, Chat, Entry, Item},
     claude::{Change, Hook, HookCall},
-    employee::{Employee, EmployeeId},
+    employee::{Employee, EmployeeId, Former, Job, Profile, role_text},
     herdr::{Attached, CoreEvent, HerdrError, Line, Run, Sent, Status, Terminal},
     hooks::{Answer, AskId, HookServer, Incoming, Tokens},
     meeting::{self, Meeting, Person, is_meeting},
@@ -47,6 +47,8 @@ const UNHEARD_NOTICE: &str = "Codex의 답을 채팅으로 받지 못했어요. 
 /// Codex가 대화의 제목을 지으려고 스스로 하는 말.
 const TITLE_TALK: &str = "Generate a concise, single-line task title";
 const FRESH_NOTICE: &str = "새 대화로 시작했어요";
+const MOVED_NOTICE: &str =
+    "도구나 모델이 바뀌어 다음 말부터는 새 대화예요. 직원은 앞의 대화를 기억하지 못해요";
 
 // ---------------------------------------------------------------- 화면과 주고받는 것
 
@@ -58,12 +60,18 @@ pub enum Order {
     },
     Hire {
         id: EmployeeId,
-        name: String,
-        role: String,
-        tool: ToolId,
-        /// 도구실에 등록한 모델의 아이디.
-        model: Option<String>,
+        profile: Profile,
     },
+    /// 직원의 정보를 고침. 도구에는 다음 출근부터 알림.
+    Edit {
+        id: EmployeeId,
+        profile: Profile,
+    },
+    /// 명부에서 뺌. 출근해 있으면 퇴근시킨 뒤에 뺌.
+    Fire(EmployeeId),
+    /// 직무를 더하거나, 이름이 같은 직무의 지시 글을 고침.
+    SaveJob(Job),
+    DropJob(String),
     ClockIn(EmployeeId),
     ClockOut(EmployeeId),
     /// 지난 대화를 잇지 않고 출근시킴.
@@ -127,6 +135,14 @@ pub enum Presence {
     Done,
     Trouble,
     Unknown,
+}
+
+impl Presence {
+    /// 지금 끝내면 하던 일이나 답을 잃을 수 있는지.
+    pub fn is_busy(&self) -> bool {
+        use Presence::*;
+        matches!(self, Starting | Working { .. } | Waiting | Unknown)
+    }
 }
 
 /// 나를 기다리는 까닭.
@@ -219,6 +235,9 @@ pub struct View {
     pub folder: PathBuf,
     pub notes: String,
     pub desks: Vec<Desk>,
+    pub jobs: Vec<Job>,
+    /// 해고한 직원의 아이디. 다시 쓰지 않음.
+    pub former: Vec<EmployeeId>,
     /// 나를 기다리는 직원과 회의 수.
     pub waiting: usize,
     pub core: CoreState,
@@ -246,6 +265,14 @@ pub enum Refused {
     IdTaken,
     #[error("다른 회의가 아직 끝나지 않았어요")]
     MeetingOpen,
+    #[error("회의가 끝난 뒤에 도구와 모델을 바꿀 수 있어요")]
+    InMeeting,
+    #[error("이 회의에 있던 직원이 지금은 없어요. 회의를 새로 소집해 주세요")]
+    SomeoneLeft,
+    #[error("일하는 중이거나 회의 중인 직원은 해고할 수 없어요")]
+    StaffBusy,
+    #[error("이 직무로 일하는 직원이 있어요")]
+    JobInUse,
     #[error("일하고 있거나 상태를 알 수 없는 직원이 있어요. 먼저 퇴근시켜 주세요")]
     SomeoneIsWorking,
     #[error("http://로 시작하고 비밀번호나 키가 없는 주소만 쓸 수 있어요")]
@@ -378,6 +405,8 @@ struct Seat {
     met: bool,
     /// 지금의 "다 했음"을 사람이 이미 봤음.
     taken: bool,
+    /// 퇴근하면 명부에서 뺌.
+    firing: bool,
 }
 
 impl Seat {
@@ -399,6 +428,7 @@ impl Seat {
             sending: None,
             met: false,
             taken: false,
+            firing: false,
         }
     }
 
@@ -461,6 +491,10 @@ impl Seat {
             "error" => Presence::Trouble,
             _ => Presence::Unknown,
         }
+    }
+
+    fn is_busy(&self, core: CoreState) -> bool {
+        self.presence(core).is_busy() || self.sending.is_some()
     }
 
     fn waits(&self, core: CoreState) -> Option<Wait> {
@@ -617,21 +651,36 @@ impl Company {
                 self.file.notes = notes;
                 self.save();
             }
-            Order::Hire {
-                id,
-                name,
-                role,
-                tool,
-                model,
-            } => {
-                if self.seats.contains_key(&id) {
+            Order::Hire { id, profile } => {
+                let gone = self.file.former.iter().any(|f| f.id == id);
+                if gone || self.seats.contains_key(&id) {
                     return Err(Refused::IdTaken);
                 }
-                let mut e = Employee::new(id.clone(), name, role);
-                (e.tool, e.model) = (tool.clone(), model);
+                self.file.add_job(&profile.role);
+                let mut e = Employee::new(id.clone(), String::new(), String::new());
+                e.set(profile);
+                e.move_on();
                 self.keep_token(&e);
+                let seat = Seat::new(Chat::default(), e.tool.clone());
                 self.file.employees.push(e);
-                self.seats.insert(id, Seat::new(Chat::default(), tool));
+                self.seats.insert(id, seat);
+                self.save();
+            }
+            Order::Edit { id, profile } => self.edit(&id, profile)?,
+            Order::Fire(id) => self.fire(&id)?,
+            Order::SaveJob(job) => {
+                self.file.add_job(&job.name);
+                let mut jobs = self.file.jobs.iter_mut();
+                if let Some(j) = jobs.find(|j| j.name == job.name) {
+                    *j = job;
+                }
+                self.save();
+            }
+            Order::DropJob(name) => {
+                if self.file.employees.iter().any(|e| e.role == name) {
+                    return Err(Refused::JobInUse);
+                }
+                self.file.jobs.retain(|j| j.name != name);
                 self.save();
             }
             Order::ClockIn(id) => self.clock_in(&id)?,
@@ -640,10 +689,7 @@ impl Company {
                 if self.seats.get(&id).is_none_or(|s| s.live.is_some()) {
                     return Ok(());
                 }
-                self.change(&id, |e| {
-                    e.session = Uuid::new_v4();
-                    e.has_talked = false;
-                });
+                self.change(&id, Employee::start_over);
                 let text = FRESH_NOTICE.into();
                 self.record(&id, Entry::Notice { text });
                 self.with_meeting(|m| m.forget(&id));
@@ -681,6 +727,99 @@ impl Company {
         Ok(())
     }
 
+    // ------------------------------------------------ 인사
+
+    fn in_meeting(&self, id: &EmployeeId) -> bool {
+        self.meetings.iter().any(|m| m.is_open() && m.has(id))
+    }
+
+    fn edit(&mut self, id: &EmployeeId, profile: Profile) -> Result<(), Refused> {
+        let Some(e) = self.file.employees.iter().find(|e| e.id == *id) else {
+            return Ok(());
+        };
+        let now = e.profile();
+        let moves = (&now.tool, &now.model) != (&profile.tool, &profile.model);
+        if moves && self.in_meeting(id) {
+            return Err(Refused::InMeeting);
+        }
+        self.file.add_job(&profile.role);
+        self.change(id, |e| e.set(profile));
+        self.move_on(id);
+        Ok(())
+    }
+
+    /// 퇴근해 있으면 바꾼 도구와 모델로 넘어감.
+    fn move_on(&mut self, id: &EmployeeId) {
+        // 앱을 막 켰으면 퇴근한 것처럼 보여도 옛 도구로 일하는 중일 수 있음
+        if !self.met || self.seats.get(id).is_none_or(|s| s.live.is_some()) {
+            return;
+        }
+        let mut forgets = false;
+        self.change(id, |e| {
+            forgets = e.next.is_some() && e.has_talked;
+            e.move_on();
+        });
+        let tool = self.file.employees.iter().find(|e| e.id == *id);
+        let tool = tool.map(|e| e.tool.clone());
+        if let (Some(seat), Some(tool)) = (self.seats.get_mut(id), tool) {
+            seat.tool = tool;
+        }
+        if forgets {
+            let text = MOVED_NOTICE.into();
+            self.record(id, Entry::Notice { text });
+            self.with_meeting(|m| m.forget(id));
+        }
+    }
+
+    fn fire(&mut self, id: &EmployeeId) -> Result<(), Refused> {
+        // 첫 목록을 받기 전에는 퇴근한 것처럼 보여도 터미널이 남아 있을 수 있음
+        if !self.met {
+            return Err(Refused::CoreMissing);
+        }
+        let meets = self.in_meeting(id);
+        let Some(seat) = self.seats.get_mut(id) else {
+            return Ok(());
+        };
+        if meets || seat.is_busy(self.state) {
+            return Err(Refused::StaffBusy);
+        }
+        seat.firing = true;
+        if seat.live.is_some() {
+            self.clock_out(id);
+        } else {
+            self.let_go(id);
+        }
+        Ok(())
+    }
+
+    /// 퇴근한 직원을 명부에서 뺌.
+    fn let_go(&mut self, id: &EmployeeId) {
+        // 퇴근하는 사이에 회의에 불렸으면 해고하지 않음
+        if self.in_meeting(id) {
+            if let Some(seat) = self.seats.get_mut(id) {
+                seat.firing = false;
+            }
+            return;
+        }
+        let Some(at) = self.file.employees.iter().position(|e| e.id == *id) else {
+            return;
+        };
+        let Employee { id, name, .. } = self.file.employees.remove(at);
+        self.seats.remove(&id);
+        let mut tokens = self.tokens.write().unwrap_or_else(|e| e.into_inner());
+        tokens.remove(&id);
+        drop(tokens);
+        self.file.former.push(Former {
+            id: id.clone(),
+            name,
+        });
+        self.save();
+        if self.save_error.is_none() {
+            let done = self.store.remove_desk(&id);
+            self.saved(done);
+        }
+    }
+
     // ------------------------------------------------ 출근과 퇴근
 
     fn can_clock_in(&self) -> Result<(), Refused> {
@@ -698,6 +837,7 @@ impl Company {
         if self.seats.get(id).is_none_or(|s| s.live.is_some()) {
             return Ok(());
         }
+        self.move_on(id);
         let port = self.hooks.port;
         self.change(id, |e| e.hook_port = Some(port));
         let Some(e) = self.file.employees.iter().find(|e| e.id == *id) else {
@@ -708,9 +848,9 @@ impl Company {
         };
         seat.failed = None;
         let dir = self.store.hook_dir(id);
-        let how = self
-            .tools
-            .launch(e, &self.file.notes, &dir, self.hooks.port);
+        let job = self.file.jobs.iter().find(|j| j.name == e.role);
+        let role = role_text(e, job.map_or("", |j| &j.text), &self.file.notes);
+        let how = self.tools.launch(e, &role, &dir, self.hooks.port);
         let how = match how {
             Ok(h) => h,
             Err(why) => {
@@ -775,15 +915,7 @@ impl Company {
 
     /// 지금 닫으면 하던 일이나 답을 잃는 직원이 있는지.
     pub fn is_busy(&self) -> bool {
-        self.seats.values().any(|s| {
-            matches!(
-                s.presence(self.state),
-                Presence::Starting
-                    | Presence::Working { .. }
-                    | Presence::Waiting
-                    | Presence::Unknown
-            ) || s.sending.is_some()
-        })
+        self.seats.values().any(|s| s.is_busy(self.state))
     }
 
     // ------------------------------------------------ 회의
@@ -846,6 +978,10 @@ impl Company {
     fn meet_again(&mut self, number: u32, text: String) -> Result<(), Refused> {
         if self.meetings.iter().any(|m| m.is_open()) {
             return Err(Refused::MeetingOpen);
+        }
+        let m = self.meetings.iter().find(|m| m.number == number);
+        if m.is_some_and(|m| m.people.iter().any(|p| !self.seats.contains_key(&p.id))) {
+            return Err(Refused::SomeoneLeft);
         }
         self.can_clock_in()?;
         self.with_number(number, |m| m.again(text));
@@ -1307,6 +1443,15 @@ impl Company {
             }
         }
         self.watch_meeting();
+        let away = self.seats.iter().filter(|(_, s)| s.live.is_none());
+        let away: Vec<_> = away.map(|(id, s)| (id.clone(), s.firing)).collect();
+        for (id, firing) in away {
+            if firing {
+                self.let_go(&id);
+            } else {
+                self.move_on(&id);
+            }
+        }
     }
 
     fn signal(&mut self, s: Signal) {
@@ -1348,6 +1493,7 @@ impl Company {
                 let Some(seat) = self.seats.get_mut(&who) else {
                     return;
                 };
+                seat.firing = false;
                 if let Some(live) = &mut seat.live {
                     live.leaving = false;
                     let text = format!("퇴근시키지 못했어요: {why}");
@@ -1420,6 +1566,8 @@ impl Company {
             notes: self.file.notes.clone(),
             waiting: desks.iter().filter(|d| d.waits().is_some()).count() + self.calls(),
             desks,
+            jobs: self.file.jobs.clone(),
+            former: self.file.former.iter().map(|f| f.id.clone()).collect(),
             core: self.state,
             save_error: self.save_error.clone(),
             meetings: self.meetings.clone(),

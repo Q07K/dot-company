@@ -1,6 +1,6 @@
 //! Claude Code를 직원으로 실행하고, 그 훅을 읽음.
 
-use crate::employee::{Employee, role_text};
+use crate::employee::Employee;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -32,10 +32,10 @@ pub struct HookFiles {
     pub role: PathBuf,
 }
 
-/// `env`는 사용자의 설정 파일보다 앞섬.
+/// `role`은 직원에게 알릴 글. `env`는 사용자의 설정 파일보다 앞섬.
 pub fn write_hook_files(
     dir: &Path,
-    notes: &str,
+    role: &str,
     e: &Employee,
     port: u16,
     env: &BTreeMap<String, String>,
@@ -67,7 +67,7 @@ pub fn write_hook_files(
         role: dir.join("role.md"),
     };
     std::fs::write(&files.settings, settings.to_string())?;
-    std::fs::write(&files.role, role_text(e, notes))?;
+    std::fs::write(&files.role, role)?;
     Ok(files)
 }
 

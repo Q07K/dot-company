@@ -24,6 +24,9 @@ const CUT: i32 = 31;
 /// 이보다 멀리 끌어야 사무실이 움직임.
 const TREMBLE: f32 = 6.0;
 
+/// 고를 수 있는 모습의 수.
+pub const FACES: usize = 12;
+
 pub fn waits(d: &Desk) -> Option<Wait> {
     d.waits()
 }
@@ -54,7 +57,7 @@ pub fn places(desks: &[Desk], meeting: Option<&Meeting>) -> Vec<Person> {
         // 내 자리 앞에는 한 사람씩 옴
         let reports = wait == Some(Wait::Done) && !std::mem::replace(&mut report, true);
         Person {
-            look: n,
+            look: d.employee.look(),
             desk: n,
             place: match rest {
                 _ if brings => Place::Report,
@@ -421,7 +424,7 @@ fn bubble(ui: &Ui, tip: Pos2, text: &str, red: bool) {
 
 /// 얼굴 사진. 한 번 만든 그림을 다시 씀.
 pub fn portrait(ui: &mut Ui, look: usize, scale: f32) {
-    let key = eframe::egui::Id::unique(("face", look % 12));
+    let key = eframe::egui::Id::unique(("face", look % FACES));
     let old = ui.data(|d| d.get_temp::<TextureHandle>(key));
     let texture = old.unwrap_or_else(|| {
         let t = ui
@@ -460,7 +463,8 @@ pub fn reason(d: &Desk, w: Wait) -> (&'static str, String) {
     }
 }
 
-/// 한 줄로 자른 작은 글.
+/// 한 줄로 자른 작은 글. 줄 전체를 누르는 곳에 쓰므로 글이 누름을 가로채지 않게 함.
 pub fn one_line(ui: &mut Ui, text: &str, color: Color32) {
-    ui.add(eframe::egui::Label::new(small(text).color(color)).truncate());
+    let label = eframe::egui::Label::new(small(text).color(color));
+    ui.add(label.truncate().selectable(false));
 }

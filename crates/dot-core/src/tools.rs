@@ -6,7 +6,7 @@ use crate::{
     claude::{self, write_hook_files},
     codex,
     company::Refused,
-    employee::{Employee, role_text},
+    employee::Employee,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -223,11 +223,11 @@ impl Tools {
         vec![chosen.map_or(own.into(), |p| p.display().to_string())]
     }
 
-    /// 직원이 쓸 파일을 `dir`에 쓰고 실행하는 방법을 돌려줌.
+    /// 직원이 쓸 파일을 `dir`에 쓰고 실행하는 방법을 돌려줌. `role`은 직원에게 알릴 글.
     pub fn launch(
         &self,
         e: &Employee,
-        notes: &str,
+        role: &str,
         dir: &Path,
         port: u16,
     ) -> Result<Launch, String> {
@@ -242,19 +242,20 @@ impl Tools {
         }
         let mut env = BTreeMap::new();
         let setup = self.setup(&e.tool).cloned().unwrap_or_default();
+        let ask_always = setup.ask_always || e.ask_always;
         let mut add = |all: &[&str]| argv.extend(all.iter().map(|s| s.to_string()));
         match &e.tool {
             ToolId::Claude => {
                 if let Some(m) = local {
                     env = claude_env(m);
                 }
-                let files = write_hook_files(dir, notes, e, port, &env);
+                let files = write_hook_files(dir, role, e, port, &env);
                 let files = files.map_err(|e| e.to_string())?;
                 add(&as_refs(&claude::launch_argv(e, &files)));
                 if let Some(m) = setup.model.as_deref().filter(|_| local.is_none()) {
                     add(&["--model", m]);
                 }
-                if setup.ask_always {
+                if ask_always {
                     add(&["--permission-mode", "manual"]);
                 }
             }
@@ -262,8 +263,7 @@ impl Tools {
                 let desk = codex::write_desk(dir, e, port).map_err(|e| e.to_string())?;
                 env.insert(codex::DESK.into(), desk.display().to_string());
                 let me = std::env::current_exe().map_err(|e| e.to_string())?;
-                let role = role_text(e, notes);
-                add(&as_refs(&codex::launch_argv(e, &role, &me)));
+                add(&as_refs(&codex::launch_argv(e, role, &me)));
                 if let Some(m) = local {
                     let (name, url) = (
                         codex::quoted(&m.name),
@@ -277,7 +277,7 @@ impl Tools {
                 if let Some(m) = local.map(|m| &m.model).or(setup.model.as_ref()) {
                     add(&["-m", m]);
                 }
-                if setup.ask_always {
+                if ask_always {
                     add(&["--ask-for-approval", "on-request", "--sandbox", "read-only"]);
                 }
             }

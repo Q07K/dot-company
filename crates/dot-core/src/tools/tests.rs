@@ -73,6 +73,34 @@ fn chosen_model_program_and_rule_are_used() {
 }
 
 #[test]
+fn employee_can_ask_more_often_than_the_tool() {
+    let count = |t: &Tools, e: &Employee, flag: &str| {
+        let argv = launch(t, e).argv;
+        argv.iter().filter(|a| *a == flag).count()
+    };
+    let strict = Setup {
+        ask_always: true,
+        ..Setup::default()
+    };
+    let strict = Tools {
+        claude: strict.clone(),
+        codex: strict,
+        ..Tools::default()
+    };
+    for (tool, flag) in [
+        (ToolId::Claude, "--permission-mode"),
+        (ToolId::Codex, "--ask-for-approval"),
+    ] {
+        let mut e = ssuk(tool, None);
+        // 직원의 기준으로 도구의 기준을 느슨하게 할 수 없음
+        assert_eq!(count(&strict, &e, flag), 1);
+        e.ask_always = true;
+        assert_eq!(count(&Tools::default(), &e, flag), 1);
+        assert_eq!(count(&strict, &e, flag), 1);
+    }
+}
+
+#[test]
 fn login_never_goes_to_a_local_model() {
     let m = local();
     let t = Tools {

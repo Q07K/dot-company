@@ -62,6 +62,7 @@ fn screens() -> Vec<(&'static str, H)> {
     all.push(("inbox", super::inbox_tests::inbox(done_meeting())));
     all.extend(rooms());
     all.extend(tool_rooms());
+    all.extend(super::staff_tests::staff_rooms());
     all.extend(empty_views().into_iter().map(|(n, v)| (n, show(v))));
     all
 }

@@ -3,6 +3,7 @@ use crate::chat_view::tests::desk;
 use dot_core::{
     building::{Floor, FloorView, Stage, ToolTerminal, ToolsView, User},
     company::CoreState,
+    employee::{Job, Profile},
     tools::{
         Fit, LocalModel, ModelState, OwnTool, Setup, States, ToolId, ToolOrder, ToolState, Tools,
     },
@@ -43,6 +44,8 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
                 folder: r"D:\work\dotori".into(),
                 notes: String::new(),
                 desks: vec![desk],
+                jobs: Job::basics(),
+                former: vec![],
                 waiting: 0,
                 core: CoreState::Ready,
                 save_error: None,
@@ -198,10 +201,12 @@ fn hire_picks_a_free_id_and_opens_the_chat() {
     let id = EmployeeId::new("staff-2").unwrap();
     let hire = Order::Hire {
         id: id.clone(),
-        name: "팥".into(),
-        role: "개발자".into(),
-        tool: ToolId::Claude,
-        model: None,
+        profile: Profile {
+            name: "팥".into(),
+            look: 1,
+            role: "개발자".into(),
+            ..Profile::default()
+        },
     };
     let on = |o| BuildingOrder::On(floor(1), o);
     assert_eq!(h.state().done, [on(hire), on(Order::ClockIn(id.clone()))]);
@@ -332,7 +337,30 @@ fn empty_desk_opens_the_hire_form() {
 fn suggested_name_is_not_used_twice() {
     let mut one = desk(&[]);
     one.employee.name = "팥".into();
-    assert_eq!(HireForm::new(&floor(1), &[one]).name, "메밀");
+    let mut view = building(1, one).here.unwrap().1;
+    assert_eq!(staff_view::newcomer(&view).name, "메밀");
+    // 앞사람이 나가 사람 수가 줄어도 남은 직원과 같은 얼굴을 권하지 않음
+    view.desks[0].employee.look = Some(1);
+    assert_eq!(staff_view::newcomer(&view).look, 2);
+}
+
+#[test]
+fn id_of_a_fired_employee_is_not_used_again() {
+    let mut view = building(1, desk(&[])).here.unwrap().1;
+    view.former = vec![EmployeeId::new("staff-1").unwrap()];
+    assert_eq!(staff_view::free_id(&view).as_str(), "staff-2");
+}
+
+#[test]
+fn face_follows_the_employee_when_someone_leaves() {
+    let mut desks = busy_company().here.unwrap().1.desks;
+    let looks = |desks: &[Desk]| -> Vec<_> {
+        let all = office_view::places(desks, None);
+        all.iter().map(|p| p.look).collect()
+    };
+    let before = looks(&desks);
+    desks.remove(0);
+    assert_eq!(looks(&desks), before[1..]);
 }
 
 #[test]
@@ -373,6 +401,7 @@ pub(super) fn busy_company() -> BuildingView {
         let mut d = desk(&entries);
         d.employee.id = EmployeeId::new(&format!("staff-{n}")).unwrap();
         (d.employee.name, d.employee.role) = (name.into(), role.into());
+        d.employee.look = Some(n);
         d.presence = p;
         d
     });
@@ -522,6 +551,19 @@ fn shots() {
             h.render().unwrap().save(dir.join(file)).unwrap();
         }
     }
+    for (name, mut h) in super::staff_tests::staff_rooms() {
+        for size in [[1280.0, 800.0], [800.0, 600.0]] {
+            h.set_size(size.into());
+            h.run_steps(4);
+            if name.contains("job") {
+                // 좁은 창에서는 가운데 칸의 맨 아래에 있음
+                h.get_by_label("직무 지우기").scroll_to_me();
+                h.run_steps(30);
+            }
+            let file = format!("{name}-{}.png", size[0]);
+            h.render().unwrap().save(dir.join(file)).unwrap();
+        }
+    }
     let mut h = hire_dialog();
     h.get_by_label("Codex").click();
     h.run_steps(3);
@@ -550,7 +592,7 @@ fn shots() {
 // ---------------------------------------------------------------- 회의실
 
 /// 직원 말고도 회의가 있는 회사. 콩과 보리가 회의함.
-fn with_meeting(says: &[&str]) -> BuildingView {
+pub(super) fn with_meeting(says: &[&str]) -> BuildingView {
     let mut v = busy_company();
     let here = &mut v.here.as_mut().unwrap().1;
     let person = |n: usize| {
@@ -904,7 +946,7 @@ fn hire_dialog() -> Harness<'static, S> {
 
 fn hired(h: &Harness<'static, S>) -> (ToolId, Option<String>) {
     match &h.state().done[0] {
-        BuildingOrder::On(_, Order::Hire { tool, model, .. }) => (tool.clone(), model.clone()),
+        BuildingOrder::On(_, Order::Hire { profile: p, .. }) => (p.tool.clone(), p.model.clone()),
         o => panic!("{o:?}"),
     }
 }

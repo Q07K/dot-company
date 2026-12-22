@@ -1,4 +1,5 @@
 use super::*;
+use crate::employee::Job;
 use crate::meeting::Pause;
 use crate::tools::OwnTool;
 use crate::{
@@ -65,12 +66,19 @@ pub(crate) fn hire(s: &str) -> Order {
     hire_with(s, ToolId::Claude, None)
 }
 pub(crate) fn hire_with(s: &str, tool: ToolId, model: Option<&str>) -> Order {
+    let model = model.map(Into::into);
     Order::Hire {
         id: id(s),
+        profile: profile(tool, model),
+    }
+}
+pub(crate) fn profile(tool: ToolId, model: Option<String>) -> Profile {
+    Profile {
         name: "쑥".into(),
         role: "개발자".into(),
         tool,
-        model: model.map(Into::into),
+        model,
+        ..Profile::default()
     }
 }
 pub(crate) fn terminal(name: &str, state: Option<&str>) -> Terminal {
@@ -1183,4 +1191,246 @@ async fn request_with_buttons_comes_before_the_tool_screen() {
     assert_eq!(b.desk().waits(), Some(Wait::Approval));
     b.answer(ask, Answer::Allow).await;
     assert_eq!(b.desk().waits(), Some(Wait::Question));
+}
+
+// ------------------------------------------------ 인사
+
+impl Bench {
+    async fn edit(&mut self, profile: Profile) -> Result<(), Refused> {
+        let id = id("ssuk");
+        self.c.order(Order::Edit { id, profile }).await
+    }
+
+    async fn fire(&mut self) -> Result<(), Refused> {
+        let done = self.c.order(Order::Fire(id("ssuk"))).await;
+        self.settle().await;
+        done
+    }
+
+    /// 쑥의 터미널이 끝남.
+    async fn end(&mut self) {
+        let address = "t1".into();
+        self.c.on_core(CoreEvent::Finished { address }).await;
+        self.settle().await;
+    }
+
+    fn role_file(&self) -> std::path::PathBuf {
+        self.dir.path().join("floor/hooks/ssuk/role.md")
+    }
+}
+
+#[tokio::test]
+async fn edited_employee_is_saved_and_told_at_the_next_start() {
+    let mut b = Bench::with_ssuk().await;
+    let new = Profile {
+        name: "쑥이".into(),
+        look: 7,
+        role: "조사원".into(),
+        dept: "조사팀".into(),
+        ask_always: true,
+        ..Profile::default()
+    };
+    b.edit(new.clone()).await.unwrap();
+    assert_eq!(b.desk().employee.profile(), new);
+    assert_eq!(b.saved().profile(), new);
+    // 일하고 있는 터미널에는 손대지 않음
+    assert_eq!(b.core.runs.lock().unwrap().len(), 1);
+    assert!(b.core.killed.lock().unwrap().is_empty());
+    b.end().await;
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    assert!(b.argv().iter().any(|a| a == "--permission-mode"));
+    let role = std::fs::read_to_string(b.role_file()).unwrap();
+    for part in ["쑥이", "조사원", "조사팀"] {
+        assert!(role.contains(part), "{part}: {role}");
+    }
+}
+
+#[tokio::test]
+async fn new_tool_waits_for_the_next_start_and_a_new_talk() {
+    let mut b = Bench::with_ssuk().await;
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    let old = b.desk().employee.session;
+    b.edit(profile(ToolId::Codex, None)).await.unwrap();
+    // 지금 도는 것은 아직 Claude Code임
+    let e = b.desk().employee;
+    assert_eq!(
+        (e.tool.clone(), e.profile().tool),
+        (ToolId::Claude, ToolId::Codex)
+    );
+    assert_eq!(e.session, old);
+    // 앱을 껐다 켜도 같음
+    let mut b = b.restart(None).await;
+    let here = vec![terminal("dot-ssuk", Some("idle"))];
+    b.c.on_core(CoreEvent::Snapshot(here)).await;
+    b.settle().await;
+    assert_eq!(b.desk().employee.tool, ToolId::Claude);
+    b.end().await;
+    let e = b.saved();
+    assert_eq!((e.tool.clone(), e.next.clone()), (ToolId::Codex, None));
+    // 다른 도구의 대화 번호로 이어 가려 하면 출근하지 못함
+    assert!(!e.has_talked && e.session != old);
+    assert!(matches!(
+        b.desk().chat.items.last(),
+        Some(Item::Notice { text }) if text == MOVED_NOTICE
+    ));
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    assert_eq!(b.argv()[0], "codex");
+    assert!(!b.argv().iter().any(|a| a == "resume"));
+}
+
+#[tokio::test]
+async fn changing_back_before_leaving_keeps_the_talk() {
+    let mut b = Bench::with_ssuk().await;
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    let old = b.desk().employee.session;
+    b.edit(profile(ToolId::Codex, None)).await.unwrap();
+    b.edit(profile(ToolId::Claude, None)).await.unwrap();
+    b.end().await;
+    let e = b.saved();
+    assert_eq!((e.session, e.has_talked), (old, true));
+}
+
+#[tokio::test]
+async fn tool_stays_until_the_meeting_is_over() {
+    let mut b = meeting().await;
+    let own = ToolId::Own("mine".into());
+    let done = b.edit(profile(own, None)).await;
+    assert_eq!(done, Err(Refused::InMeeting));
+    assert_eq!(b.desk().employee.profile().tool, ToolId::Claude);
+    // 도구가 그대로면 다른 것은 고칠 수 있음
+    let mut p = profile(ToolId::Claude, None);
+    p.dept = "개발팀".into();
+    b.edit(p).await.unwrap();
+}
+
+#[tokio::test]
+async fn absent_employee_is_let_go_and_the_chat_stays() {
+    let mut b = Bench::with_ssuk().await;
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    b.end().await;
+    assert!(b.role_file().exists());
+    b.fire().await.unwrap();
+    assert!(b.c.view().desks.is_empty());
+    assert!(!b.role_file().exists());
+    assert!(b.c.tokens.read().unwrap().is_empty());
+    let chat = b.dir.path().join("floor/chats/ssuk.jsonl");
+    assert!(std::fs::read_to_string(&chat).unwrap().contains("안녕"));
+    // 새 직원이 옛 직원의 대화를 이어받지 않게 아이디를 다시 쓰지 않음
+    let mut b = b.restart(None).await;
+    assert!(b.c.view().desks.is_empty());
+    assert_eq!(b.c.view().former, [id("ssuk")]);
+    assert_eq!(b.c.order(hire("ssuk")).await, Err(Refused::IdTaken));
+}
+
+#[tokio::test]
+async fn resting_employee_leaves_before_being_let_go() {
+    let mut b = Bench::with_ssuk().await;
+    b.fire().await.unwrap();
+    assert_eq!(*b.core.killed.lock().unwrap(), ["dot-ssuk"]);
+    // 터미널이 끝나기 전에 명부에서 빼면 주인 없는 터미널이 남음
+    assert_eq!(b.c.view().desks.len(), 1);
+    b.end().await;
+    assert!(b.c.view().desks.is_empty());
+}
+
+#[tokio::test]
+async fn busy_employee_cannot_be_let_go() {
+    let mut b = Bench::with_ssuk().await;
+    b.status("working").await;
+    assert_eq!(b.fire().await, Err(Refused::StaffBusy));
+    b.status("blocked").await;
+    assert_eq!(b.fire().await, Err(Refused::StaffBusy));
+    assert!(b.core.killed.lock().unwrap().is_empty());
+    assert_eq!(b.c.view().desks.len(), 1);
+    // 끊긴 동안에는 일하는지 알 수 없음
+    b.status("idle").await;
+    b.c.on_core(CoreEvent::Lost).await;
+    assert_eq!(b.fire().await, Err(Refused::StaffBusy));
+}
+
+#[tokio::test]
+async fn nobody_is_let_go_before_the_first_list_of_terminals() {
+    let b = Bench::with_ssuk().await;
+    let mut b = b.restart(None).await;
+    // 퇴근한 것처럼 보이지만 아직 터미널이 있는지 모름
+    assert_eq!(b.fire().await, Err(Refused::CoreMissing));
+    assert_eq!(b.c.view().desks.len(), 1);
+}
+
+#[tokio::test]
+async fn attendee_cannot_be_let_go_until_the_meeting_ends() {
+    let mut b = meeting().await;
+    assert_eq!(b.fire().await, Err(Refused::StaffBusy));
+    b.c.order(Order::Chair(Chair::Pause)).await.unwrap();
+    assert_eq!(b.fire().await, Err(Refused::StaffBusy));
+    b.c.order(Order::Chair(Chair::End)).await.unwrap();
+    b.fire().await.unwrap();
+    b.end().await;
+    assert_eq!(b.c.view().desks.len(), 1);
+    let again = Order::MeetAgain {
+        number: 1,
+        text: "다시".into(),
+    };
+    assert_eq!(b.c.order(again).await, Err(Refused::SomeoneLeft));
+}
+
+#[tokio::test]
+async fn failed_leaving_keeps_the_employee() {
+    let mut b = Bench::with_ssuk().await;
+    b.fire().await.unwrap();
+    let (who, why) = (id("ssuk"), "안 끝남".into());
+    b.c.signal(Signal::NotKilled { who, why });
+    // 나중에 스스로 퇴근해도 해고되지 않음
+    b.end().await;
+    assert_eq!(b.c.view().desks.len(), 1);
+}
+
+#[tokio::test]
+async fn job_is_kept_per_company_and_told_to_its_employees() {
+    let mut b = Bench::with_ssuk().await;
+    let job = Job {
+        name: "개발자".into(),
+        text: "시험부터 쓴다.".into(),
+    };
+    b.c.order(Order::SaveJob(job.clone())).await.unwrap();
+    let before = b.c.view().jobs.len();
+    let new = Job {
+        name: "디자이너".into(),
+        text: String::new(),
+    };
+    b.c.order(Order::SaveJob(new)).await.unwrap();
+    assert_eq!(b.c.view().jobs.len(), before + 1);
+    b.end().await;
+    let mut b = b.restart(None).await;
+    assert!(b.c.view().jobs.contains(&job));
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    let role = std::fs::read_to_string(b.role_file()).unwrap();
+    assert!(role.contains("시험부터 쓴다."), "{role}");
+}
+
+#[tokio::test]
+async fn job_in_use_cannot_be_dropped() {
+    let mut b = Bench::with_ssuk().await;
+    let drop = |name: &str| Order::DropJob(name.into());
+    assert_eq!(b.c.order(drop("개발자")).await, Err(Refused::JobInUse));
+    b.c.order(drop("조사원")).await.unwrap();
+    let has = |b: &Bench, name| b.c.view().jobs.iter().any(|j| j.name == name);
+    assert!(has(&b, "개발자") && !has(&b, "조사원"));
+    // 지운 직무는 앱을 다시 켜도 돌아오지 않음
+    let b = b.restart(None).await;
+    assert!(!has(&b, "조사원"));
+}
+
+#[tokio::test]
+async fn unknown_role_becomes_an_empty_job() {
+    let mut b = Bench::with_ssuk().await;
+    let mut p = profile(ToolId::Claude, None);
+    p.role = "결제 담당".into();
+    b.edit(p).await.unwrap();
+    let jobs = b.c.view().jobs;
+    let job = jobs.iter().find(|j| j.name == "결제 담당").unwrap();
+    assert_eq!(job.text, "");
 }

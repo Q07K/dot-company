@@ -8,6 +8,7 @@ mod keys;
 mod office_view;
 mod room_view;
 mod shell;
+mod staff_view;
 mod theme;
 mod tool_screen;
 mod tools_view;
