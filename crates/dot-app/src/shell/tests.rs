@@ -14,6 +14,14 @@ pub(crate) fn floor(n: u32) -> FloorId {
     format!("0000000{n}").try_into().unwrap()
 }
 
+/// 앱에 든 테마들.
+pub(crate) fn themes() -> Vec<std::sync::Arc<dot_core::themes::Theme>> {
+    let none = PathBuf::from("no such folder");
+    dot_core::themes::Closet::open(none, |_| None)
+        .all()
+        .to_vec()
+}
+
 pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
     let view = |number: u32, name: &str, waiting| FloorView {
         floor: Floor {
@@ -22,6 +30,7 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
             closed: false,
         },
         name: name.into(),
+        theme: String::new(),
         waiting,
         working: 0,
         staff: 1,
@@ -50,6 +59,8 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
             },
         )),
         tools: Default::default(),
+        themes: themes(),
+        closet: r"D:\data\themes".into(),
     }
 }
 
@@ -60,6 +71,8 @@ pub(super) fn empty_views() -> Vec<(&'static str, BuildingView)> {
         at: None,
         here: None,
         tools: Default::default(),
+        themes: themes(),
+        closet: r"D:\data\themes".into(),
     };
     let mut nobody = building(1, desk(&[]));
     nobody.here.as_mut().unwrap().1.desks.clear();
@@ -431,6 +444,10 @@ fn shots() {
         hooks::AskId,
     };
     let dir = PathBuf::from(std::env::var("DOT_SHOTS").unwrap());
+    super::theme_tests::draw(&dir);
+    if std::env::var_os("DOT_ONLY_THEMES").is_some() {
+        return;
+    }
     super::inbox_tests::draw(&dir);
     let id = || AskId(uuid::Uuid::new_v4());
     let prompt = |t: &str| Entry::Hook(Hook::Prompt { text: t.into() });

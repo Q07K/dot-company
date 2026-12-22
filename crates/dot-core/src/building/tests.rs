@@ -85,7 +85,7 @@ impl Bench {
 
     async fn on(dir: tempfile::TempDir) -> Self {
         let sessions = Arc::new(FakeSessions::default());
-        let b = Building::open(dir.path().join("data"), sessions.clone(), FakePc)
+        let b = Building::open(dir.path().join("data"), sessions.clone(), FakePc, |_| None)
             .await
             .unwrap();
         let mut b = Self { dir, sessions, b };
@@ -511,6 +511,7 @@ async fn unreadable_tools_file_is_not_overwritten() {
         dir.path().join("data"),
         Arc::new(FakeSessions::default()),
         FakePc,
+        |_| None,
     )
     .await;
     assert!(matches!(opened, Err(StoreError::Broken { .. })));
@@ -575,7 +576,7 @@ async fn floor_knows_its_theme_while_it_opens() {
     drop(b);
     let sessions = Arc::new(FakeSessions::default());
     *sessions.stuck.lock().unwrap() = true;
-    let b = Building::open(dir.path().join("data"), sessions, FakePc).await;
+    let b = Building::open(dir.path().join("data"), sessions, FakePc, |_| None).await;
     let v = b.unwrap().view();
     assert!(v.floors[0].opening);
     assert_eq!(v.floors[0].theme, "forest");

@@ -647,7 +647,7 @@ impl Notes {
 
 // ---------------------------------------------------------------- 색
 
-fn parse(s: &str) -> Option<Rgb> {
+pub fn parse(s: &str) -> Option<Rgb> {
     let d = s.strip_prefix('#')?;
     if d.len() != 6 || !d.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -688,7 +688,7 @@ pub fn contrast(a: Rgb, b: Rgb) -> f32 {
 }
 
 /// 색상(0~360), 채도(0~1), 밝기(0~1).
-fn hsv([r, g, b]: Rgb) -> (f32, f32, f32) {
+pub fn hsv([r, g, b]: Rgb) -> (f32, f32, f32) {
     let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.0);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let d = max - min;
@@ -701,7 +701,7 @@ fn hsv([r, g, b]: Rgb) -> (f32, f32, f32) {
     (hue, if max == 0.0 { 0.0 } else { d / max }, max)
 }
 
-fn from_hsv(h: f32, s: f32, v: f32) -> Rgb {
+pub fn from_hsv(h: f32, s: f32, v: f32) -> Rgb {
     [5.0, 3.0, 1.0].map(|n: f32| {
         let k = (n + h / 60.0).rem_euclid(6.0);
         let c = v - v * s * k.min(4.0 - k).clamp(0.0, 1.0);
@@ -1077,16 +1077,28 @@ struct Seen {
 }
 
 /// 앱에 든 테마와 내 테마. 내 테마는 `<폴더>/<아이디>/theme.json`.
+/// 그림 파일을 푼 것.
+pub struct Bitmap {
+    pub size: (u32, u32),
+    /// 왼쪽 위부터. 빨강, 초록, 파랑, 진하기.
+    pub rgba: Vec<u8>,
+}
+
+/// PNG를 푸는 일은 앱이 넘겨 줌. 여기서는 그림 라이브러리를 쓰지 않음.
+pub type Decode = fn(&[u8]) -> Option<Bitmap>;
+
 pub struct Closet {
     dir: PathBuf,
+    decode: Decode,
     all: Vec<Arc<Theme>>,
     seen: BTreeMap<String, Seen>,
 }
 
 impl Closet {
-    pub fn open(dir: PathBuf) -> Self {
+    pub fn open(dir: PathBuf, decode: Decode) -> Self {
         let mut c = Self {
             dir,
+            decode,
             all: built_in().into_iter().map(Arc::new).collect(),
             seen: BTreeMap::new(),
         };
@@ -1144,7 +1156,8 @@ impl Closet {
     fn read(&mut self, id: &str, stamp: Stamp) {
         let dir = self.dir.join(id);
         let text = text_of(&dir.join(FILE));
-        let pictures = |p: &Spec| picture(&dir, p);
+        let decode = self.decode;
+        let pictures = |p: &Spec| picture(&dir, p, decode);
         let new = !self.seen.contains_key(id);
         let seen = self.seen.entry(id.into()).or_default();
         seen.stamp = stamp;
@@ -1351,10 +1364,29 @@ fn save(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// 그림 파일로 넣은 것.
-fn picture(dir: &Path, p: &Spec) -> Option<Result<Art, String>> {
+fn picture(dir: &Path, p: &Spec, decode: Decode) -> Option<Result<Art, String>> {
     let path = dir.join(format!("{}.png", p.name));
-    path.is_file()
-        .then(|| Err("그림 파일은 아직 읽지 못해요".into()))
+    let long = fs::metadata(&path).ok()?.len() > MOST_BYTES;
+    let read = || {
+        let bytes = if long { None } else { fs::read(&path).ok() };
+        let b = bytes
+            .and_then(|b| decode(&b))
+            .ok_or("PNG로 읽을 수 없어요")?;
+        let (w, h) = p.size;
+        if b.size != (w as u32, h as u32) || b.rgba.len() != (w * h * 4) as usize {
+            return Err(format!("크기가 {w}x{h}이어야 해요"));
+        }
+        let dot = |c: &[u8]| match c[3] {
+            // 반쯤 비치는 칸은 없음
+            0..128 => Dot::Clear,
+            _ => Dot::Color([c[0], c[1], c[2]]),
+        };
+        Ok(Art {
+            size: p.size,
+            px: b.rgba.chunks_exact(4).map(dot).collect(),
+        })
+    };
+    Some(read())
 }
 
 #[cfg(test)]

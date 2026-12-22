@@ -34,8 +34,8 @@ pub const BRIGHT: Tint = Tint(Slot::Bright);
 pub const MIST: Tint = Tint(Slot::Mist);
 /// 퇴근한 직원의 이름표.
 pub const AWAY: Tint = Tint(Slot::Away);
-/// 이름의 점, 글을 고른 바탕.
-pub const GOLD: Tint = Tint(Slot::Gold);
+/// 강조. 글을 고른 바탕.
+const GOLD: Tint = Tint(Slot::Gold);
 /// 도구의 네모.
 pub const BRICK: Tint = Tint(Slot::Brick);
 pub const BLUE: Tint = Tint(Slot::Blue);
@@ -278,6 +278,13 @@ pub fn badge(ui: &mut Ui, text: &str, fill: Tint) {
     p.rect_filled(rect.shrink(2.0), 0.0, fill);
     let at = rect.center() - galley.size() / 2.0;
     p.galley(at.round(), galley, on(fill));
+}
+
+/// 이름의 점. 띠에 묻히는 색이면 다른 색을 씀.
+pub fn spark() -> Tint {
+    let theme = worn();
+    let seen = |t: &Tint| themes::contrast(theme.screen(t.0), theme.screen(NIGHT.0)) >= 3.0;
+    [GOLD, YELLOW].into_iter().find(seen).unwrap_or(BRIGHT)
 }
 
 /// 바탕 위에서 읽히는 글자색.

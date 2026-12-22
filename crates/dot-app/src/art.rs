@@ -519,6 +519,36 @@ pub fn meeting(theme: &Theme, w: i32, looks: &[usize], talks: Option<usize>) -> 
     c.image()
 }
 
+/// 테마를 고를 때 보이는 작은 사무실의 크기.
+pub const SAMPLE: (i32, i32) = (118, 46);
+
+pub fn sample(theme: &Theme) -> ColorImage {
+    let (w, h) = SAMPLE;
+    let mut c = Canvas::new(theme, w, h, Color32::BLACK);
+    let wall = theme.art(Part::Wall);
+    let cols: Vec<_> = (0..w).map(|x| x % wall.size.0).collect();
+    c.put(
+        wall,
+        (0, 0),
+        &cols,
+        &cut(wall.size.1, 20, &[3..37]),
+        &theme.me,
+    );
+    c.tile(Part::Floor, (0, 20), (w, h - 20));
+    c.part(Part::Window, 18, -4);
+    c.part(Part::Window, 74, -4);
+    c.plant(4, 22);
+    let sit = Pose {
+        sit: true,
+        ..Pose::default()
+    };
+    c.staff(28, 13, 0, sit);
+    c.part(Part::Desk, 17, 20);
+    c.staff(61, 17, 1, Pose::default());
+    c.sofa(82, 25, 38);
+    c.image()
+}
+
 /// 회의실 안 그림의 높이.
 pub const MEETING: i32 = 41;
 

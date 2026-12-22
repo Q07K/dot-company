@@ -9,6 +9,7 @@ mod office_view;
 mod room_view;
 mod shell;
 mod theme;
+mod themes_view;
 mod tool_screen;
 mod tools_view;
 mod worker;

@@ -9,7 +9,7 @@ use crate::{
     },
     hooks::{HookServer, Incoming, Tokens},
     store::{CompanyFile, Store, StoreError, load_json, save_json},
-    themes::{self, Closet, Rgb, Slot, Theme},
+    themes::{self, Closet, Decode, Rgb, Slot, Theme},
     tools::{
         LocalModel, ModelState, OwnTool, Probe, States, ToolId, ToolOrder, Tools, check,
         check_model,
@@ -336,6 +336,7 @@ impl Building {
         root: PathBuf,
         sessions: impl Sessions + 'static,
         probe: impl Probe + 'static,
+        decode: Decode,
     ) -> Result<Building, StoreError> {
         std::fs::create_dir_all(&root)?;
         let path = root.join("building.json");
@@ -352,7 +353,7 @@ impl Building {
         let mut ticker = interval(TICK);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut b = Building {
-            closet: Closet::open(root.join("themes")),
+            closet: Closet::open(root.join("themes"), decode),
             look_in: LOOK,
             worn: HashMap::new(),
             root,

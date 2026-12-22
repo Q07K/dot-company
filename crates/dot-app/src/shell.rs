@@ -6,9 +6,10 @@ use crate::{
     office_view::{self, Click, Office, Sign, brings_report, portrait, waits},
     room_view::{self, Room, RoomAction, room},
     theme::{
-        self, BRIGHT, CARD, GOLD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL,
-        Tint, YELLOW, small,
+        self, BRIGHT, CARD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL, Tint,
+        YELLOW, small,
     },
+    themes_view::{ThemeRoom, theme_room, worn},
     tool_screen::ToolScreen,
     tools_view::{self, Pick, ToolRoom, tool_room},
 };
@@ -101,6 +102,8 @@ pub(crate) enum Place {
     Office,
     Inbox,
     Tools,
+    /// 사무실을 옆에 두고 이 층의 설정을 봄.
+    Settings,
 }
 
 #[derive(Default)]
@@ -122,6 +125,7 @@ pub struct Shell {
     pub(crate) rooms: HashMap<FloorId, Room>,
     inboxes: HashMap<FloorId, Inbox>,
     tools: ToolRoom,
+    pub(crate) themes: ThemeRoom,
     /// 붙어 있는 도구 화면. 앱이 채움.
     pub tool: Option<(Screen, ToolScreen)>,
     /// 거절된 명령의 까닭.
@@ -136,7 +140,7 @@ impl Shell {
             let ready = matches!(t.stage, Stage::Open | Stage::Ended);
             return ready.then_some(Screen::ToolRoom(t.number));
         }
-        if self.place == Place::Inbox {
+        if matches!(self.place, Place::Inbox | Place::Settings) {
             return None;
         }
         let (floor, view) = v.here.as_ref()?;
@@ -151,7 +155,7 @@ impl Shell {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, v: &BuildingView) -> Vec<BuildingOrder> {
-        theme::wear(ui, &dot_core::themes::base());
+        theme::wear(ui, &worn(v));
         theme::background(ui);
         let mut out = vec![];
         top(ui, v, &mut self.place);
@@ -324,7 +328,18 @@ impl Shell {
         let look = chosen.and_then(|c| view.desks.iter().position(|d| std::ptr::eq(d, c)));
         let meeting = room_view::current(view).map(|m| &**m);
         let inside = self.rooms.get(floor).is_some_and(|r| r.open);
-        if inside && chosen.is_none() && !view.desks.is_empty() {
+        if self.place == Place::Settings {
+            let mut visit = None;
+            side(ui, CHAT, Stroke::NONE, |ui| {
+                theme::sheet(ui, |ui| {
+                    visit = theme_room(ui, v, floor, view, &mut self.themes, out);
+                });
+            });
+            if let Some(id) = visit {
+                self.place = Place::Office;
+                self.chosen.insert(floor.clone(), id);
+            }
+        } else if inside && chosen.is_none() && !view.desks.is_empty() {
             side(ui, CHAT, theme::line(), |ui| {
                 self.room(ui, floor, view, out)
             });
@@ -363,7 +378,12 @@ impl Shell {
             dark: false,
             meeting,
         };
-        match self.office.ui(ui, whole, &view.desks, look, sign) {
+        let look = look.filter(|_| self.place != Place::Settings);
+        let click = self.office.ui(ui, whole, &view.desks, look, sign);
+        if click.is_some() {
+            self.place = Place::Office;
+        }
+        match click {
             Some(Click::Person(n)) if meeting.is_some_and(|m| brings_report(m, &view.desks[n])) => {
                 self.enter_room(floor);
             }
@@ -798,21 +818,23 @@ fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.label(theme::title("DOT").color(BRIGHT));
-            ui.label(theme::title(".").color(GOLD));
+            ui.label(theme::title(".").color(theme::spark()));
             ui.label(theme::title("COMPANY").color(BRIGHT));
             ui.add_space(20.0);
             let waiting = v.here.as_ref().map(|(_, here)| papers(here).len());
-            // 회사가 없으면 결재함도 없음
-            if waiting.is_none() && *at == Place::Inbox {
+            // 회사가 없으면 결재함도 설정도 없음
+            if waiting.is_none() && matches!(at, Place::Inbox | Place::Settings) {
                 *at = Place::Office;
             }
             for (name, place) in [
                 ("사무실", Place::Office),
                 ("결재함", Place::Inbox),
                 ("도구실", Place::Tools),
+                ("설정", Place::Settings),
             ] {
                 let count = waiting.filter(|_| place == Place::Inbox);
-                if place == Place::Inbox && count.is_none() {
+                let needs = matches!(place, Place::Inbox | Place::Settings);
+                if needs && waiting.is_none() {
                     continue;
                 }
                 if tab(ui, name, *at == place, count) {
@@ -1178,3 +1200,6 @@ mod inbox_tests;
 
 #[cfg(test)]
 mod still_tests;
+
+#[cfg(test)]
+mod theme_tests;

@@ -433,10 +433,7 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
         &hint,
         "보내기",
     );
-    ui.label(
-        small("Enter 보내기 · Shift+Enter 줄바꿈")
-            .color(eframe::egui::Color32::from(INK).gamma_multiply(0.6)),
-    );
+    ui.label(small("Enter 보내기 · Shift+Enter 줄바꿈").color(MUTED));
     if let Some(text) = said {
         talk.trouble = None;
         *action = ChatAction::Say(text);

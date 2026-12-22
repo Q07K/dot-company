@@ -135,6 +135,18 @@ fn any_colors_end_up_readable() {
         (seed >> 24) as u8
     };
     for _ in 0..3000 {
+        let mut c = SLOTS.map(|_| [next(), next(), next()]);
+        let given = c;
+        settle(&mut c);
+        let bad = PAIRS
+            .iter()
+            .filter(|p| contrast(c[p.0 as usize], c[p.1 as usize]) < p.2);
+        assert_eq!(bad.count(), 0, "{given:?}");
+        assert!(is_green(c[Slot::Green as usize]), "{given:?}");
+        assert!(is_red(c[Slot::Red as usize]), "{given:?}");
+    }
+    // 파일로 읽어도 같음
+    for _ in 0..60 {
         let colors = SLOTS.map(|(_, name, _)| {
             let c = [next(), next(), next()];
             format!("\"{name}\": \"{}\"", hex(c))
@@ -204,9 +216,18 @@ fn written_theme_reads_back_the_same() {
 
 // ---------------------------------------------------------------- 폴더
 
+/// 시험에서 쓰는 그림 파일: 너비, 높이, 그리고 한 가지 색.
+fn decode(b: &[u8]) -> Option<Bitmap> {
+    let &[w, h, r, g, b, a] = b else { return None };
+    Some(Bitmap {
+        size: (w.into(), h.into()),
+        rgba: [r, g, b, a].repeat(usize::from(w) * usize::from(h)),
+    })
+}
+
 fn closet() -> (tempfile::TempDir, Closet) {
     let dir = tempfile::tempdir().unwrap();
-    let c = Closet::open(dir.path().join("themes"));
+    let c = Closet::open(dir.path().join("themes"), decode);
     (dir, c)
 }
 
@@ -226,7 +247,7 @@ fn copy_can_be_changed_and_the_original_stays() {
     assert_ne!(find(&c, BASE).screen(Slot::Sand), [250, 210, 170]);
     assert!(c.paint(BASE, Slot::Sand, [1, 2, 3]).is_err());
     // 껐다 켜도 남음
-    let c = Closet::open(dir.path().join("themes"));
+    let c = Closet::open(dir.path().join("themes"), decode);
     assert_eq!(find(&c, &id).screen(Slot::Sand), [250, 210, 170]);
 }
 
@@ -266,7 +287,7 @@ fn changes_can_be_undone_even_after_a_restart() {
     std::fs::write(&file, r#"{"name": "다 바꿈"}"#).unwrap();
     c.look();
     assert!(find(&c, &id).can_undo);
-    let mut c = Closet::open(dir.path().join("themes"));
+    let mut c = Closet::open(dir.path().join("themes"), decode);
     c.undo(&id).unwrap();
     assert_eq!(find(&c, &id).name, "숲");
     assert_eq!(find(&c, &id).screen(Slot::Sand), [250, 210, 170]);
@@ -311,4 +332,24 @@ fn unchanged_themes_are_the_same_ones() {
     c.paint(&id, Slot::Sand, [250, 210, 170]).unwrap();
     let after = c.all().iter().find(|t| t.id == other).unwrap();
     assert!(Arc::ptr_eq(&before, after));
+}
+
+#[test]
+fn picture_file_replaces_a_part() {
+    let (_dir, mut c) = closet();
+    let id = c.copy(BASE, "숲").unwrap();
+    let folder = c.folder(&id).unwrap();
+    let base = find(&c, BASE).art(Part::Cup).clone();
+    // 크기가 다르면 쓰지 않음
+    std::fs::write(folder.join("cup.png"), [5, 5, 9, 8, 7, 255]).unwrap();
+    assert!(c.look());
+    assert_eq!(*find(&c, &id).art(Part::Cup), base);
+    assert!(find(&c, &id).notes.iter().any(|n| n.contains("cup")));
+    std::fs::write(folder.join("cup.png"), [4, 4, 9, 8, 7, 255]).unwrap();
+    assert!(c.look());
+    assert_eq!(find(&c, &id).art(Part::Cup).px, [Dot::Color([9, 8, 7]); 16]);
+    // 그림이 아닌 파일
+    std::fs::write(folder.join("cup.png"), b"not a picture").unwrap();
+    assert!(c.look());
+    assert_eq!(*find(&c, &id).art(Part::Cup), base);
 }
