@@ -24,7 +24,9 @@ const CALL_LIMIT: Duration = Duration::from_secs(15);
 /// `terminal.send`는 화면이 조용해지기를 최대 60초 기다림.
 const SEND_LIMIT: Duration = Duration::from_secs(90);
 const RETRY: Duration = Duration::from_secs(1);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// 켜지는 중인 프로그램에 다시 보내 보는 횟수.
+const START_TRIES: u32 = 30;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
@@ -66,6 +68,8 @@ pub struct Run {
     pub name: String,
     pub cwd: PathBuf,
     pub labels: BTreeMap<String, String>,
+    /// 세션의 환경에 덮어쓰는 것.
+    pub env: BTreeMap<String, String>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -74,6 +78,8 @@ pub struct Run {
 pub struct Sent {
     /// 프로그램이 일을 시작했는지. 프로그램이 상태를 말하지 않으면 시작한 것으로 봄.
     pub started: bool,
+    /// 보낸 뒤에도 쉬고 있음.
+    pub idle: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -132,10 +138,13 @@ fn outer_claude(names: impl Iterator<Item = String>) -> Vec<String> {
     names.into_iter().filter(drop).collect()
 }
 
+pub(crate) fn outer_claude_here() -> Vec<String> {
+    outer_claude(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()))
+}
+
 async fn hc_server(hc: &Path, session: &str, verb: &str) -> Result<(), HerdrError> {
     let mut run = Command::new(hc);
-    let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
-    for name in outer_claude(names) {
+    for name in outer_claude_here() {
         run.env_remove(name);
     }
     let out = run
@@ -386,7 +395,7 @@ impl Herdr {
     /// 터미널 주소를 돌려줌.
     pub async fn run(&self, run: Run) -> Result<String, HerdrError> {
         let params = json!({
-            "argv": run.argv, "name": run.name, "cwd": run.cwd, "labels": run.labels,
+            "argv": run.argv, "name": run.name, "cwd": run.cwd, "labels": run.labels, "env": run.env,
             "no_parent": true, "size": {"cols": run.cols, "rows": run.rows},
         });
         let r = self.call("terminal.run", params, CALL_LIMIT, None).await?;
@@ -395,10 +404,33 @@ impl Herdr {
 
     pub async fn send(&self, name: &str, text: &str) -> Result<Sent, HerdrError> {
         let params = json!({"terminal": name, "text": text});
-        let r = self.call("terminal.send", params, SEND_LIMIT, None).await?;
+        let mut tries = 0;
+        let r = loop {
+            match self
+                .call("terminal.send", params.clone(), SEND_LIMIT, None)
+                .await
+            {
+                // 막 켜진 프로그램. 아무것도 쳐지지 않았으므로 다시 보내도 됨
+                Err(HerdrError::Rpc { message, .. })
+                    if message.contains("still starting") && tries < START_TRIES =>
+                {
+                    tries += 1;
+                    tokio::time::sleep(RETRY).await;
+                }
+                r => break r?,
+            }
+        };
         Ok(Sent {
             started: r["started"].as_bool().unwrap_or(true),
+            idle: matches!(r["status"].as_str(), Some("idle" | "done")),
         })
+    }
+
+    pub async fn enter(&self, name: &str) -> Result<(), HerdrError> {
+        let params = json!({"terminal": name, "keys": ["enter"]});
+        self.call("terminal.keys", params, CALL_LIMIT, None)
+            .await
+            .map(drop)
     }
 
     /// 지금 화면의 글. 프로그램이 끝난 직후에도 마지막 화면이 옴.

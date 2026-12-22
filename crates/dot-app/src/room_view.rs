@@ -151,7 +151,9 @@ fn page(ui: &mut Ui, id: &str, bottom: bool, body: impl FnOnce(&mut Ui)) {
 
 /// 지금 부를 수 있는지. 일하는 중인 직원은 방해하지 않음.
 fn is_free(d: &Desk) -> bool {
-    d.failed.is_none() && matches!(d.presence, Presence::Out | Presence::Idle | Presence::Done)
+    d.employee.tool.answers()
+        && d.failed.is_none()
+        && matches!(d.presence, Presence::Out | Presence::Idle | Presence::Done)
 }
 
 fn call(ui: &mut Ui, view: &View, r: &mut Room) -> RoomAction {
@@ -259,7 +261,12 @@ fn attend(ui: &mut Ui, look: usize, d: &Desk, picked: &mut Vec<EmployeeId>) {
         }
         ui.label(small(&d.employee.role).color(MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(small(presence(&d.presence).0).color(MUTED));
+            let word = if d.employee.tool.answers() {
+                presence(&d.presence).0
+            } else {
+                "회의에 못 불러요"
+            };
+            ui.label(small(word).color(MUTED));
         });
     });
 }

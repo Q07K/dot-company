@@ -10,6 +10,7 @@ use dot_core::{
     chat::{Answered, Item, Step},
     company::{Desk, Presence, ScreenWish, Why},
     hooks::{Answer, AskId},
+    tools::ToolId,
 };
 use eframe::egui::{
     Align, Event, Frame, Id, ImeEvent, Key, Label, Layout, Margin, Panel, ScrollArea, Stroke,
@@ -155,7 +156,13 @@ fn header(ui: &mut Ui, desk: &Desk, large: bool, talk: &mut Talk, action: &mut C
                 let text = "지금 퇴근하면 하던 일이 중간에 끊겨요";
                 ui.label(small(text).color(RED));
             } else {
-                ui.label(small(&desk.employee.role).color(MUTED));
+                let tool = match desk.employee.tool {
+                    ToolId::Claude => "Claude Code",
+                    ToolId::Codex => "Codex",
+                    ToolId::Own(_) => "다른 도구",
+                };
+                let text = format!("{} · {tool}", desk.employee.role);
+                ui.add(Label::new(small(text).color(MUTED)).truncate());
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

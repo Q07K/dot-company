@@ -1,5 +1,6 @@
 //! 직원. 앱이 보관하고, 실행 중인 에이전트는 herdr-core가 맡음.
 
+use crate::tools::ToolId;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -42,7 +43,13 @@ pub struct Employee {
     pub id: EmployeeId,
     pub name: String,
     pub role: String,
-    /// Claude Code 대화 번호.
+    /// 무엇으로 일하는지. 없던 때에 채용한 직원은 Claude Code임.
+    #[serde(default)]
+    pub tool: ToolId,
+    /// 사용자가 띄운 모델의 아이디. 없으면 도구의 모델.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 도구의 대화 번호.
     pub session: Uuid,
     /// 한 번도 말하지 않은 대화는 이어 갈 수 없음.
     pub has_talked: bool,
@@ -58,12 +65,26 @@ impl Employee {
             id,
             name,
             role,
+            tool: ToolId::default(),
+            model: None,
             session: Uuid::new_v4(),
             has_talked: false,
             hook_token: Uuid::new_v4().simple().to_string(),
             hook_port: None,
         }
     }
+}
+
+/// 도구에 알려 줄 이름과 직무. `notes`는 회사 직원 모두에게 알릴 것.
+pub fn role_text(e: &Employee, notes: &str) -> String {
+    let mut role = format!(
+        "당신의 이름은 {}이고 직무는 {}입니다. 사용자는 당신에게 일을 맡기는 사장입니다.\n",
+        e.name, e.role
+    );
+    if !notes.trim().is_empty() {
+        role += &format!("\n# 모두에게 알릴 것\n\n{}\n", notes.trim());
+    }
+    role
 }
 
 /// 열쇠가 로그에 찍히지 않게 함.

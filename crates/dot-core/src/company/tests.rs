@@ -1,5 +1,6 @@
 use super::*;
 use crate::meeting::Pause;
+use crate::tools::OwnTool;
 use crate::{
     chat::Item,
     claude::{HookCall, parse_hook},
@@ -15,8 +16,10 @@ pub(crate) struct FakeCore {
     pub runs: Mutex<Vec<Run>>,
     pub sent: Mutex<Vec<String>>,
     pub killed: Mutex<Vec<String>>,
+    pub entered: Mutex<Vec<String>>,
     pub run_fails: Mutex<Option<String>>,
     pub send_fails: Mutex<bool>,
+    pub send_blocks: Mutex<bool>,
     pub screen: Mutex<String>,
 }
 
@@ -32,7 +35,13 @@ impl Core for FakeCore {
     async fn send(&self, _: &str, text: &str) -> Result<Sent, HerdrError> {
         self.sent.lock().unwrap().push(text.into());
         let started = !*self.send_fails.lock().unwrap();
-        Ok(Sent { started })
+        // 받지 않은 말은 입력 칸에 남고, 직원은 쉬고 있음
+        let idle = !started && !*self.send_blocks.lock().unwrap();
+        Ok(Sent { started, idle })
+    }
+    async fn enter(&self, name: &str) -> Result<(), HerdrError> {
+        self.entered.lock().unwrap().push(name.into());
+        Ok(())
     }
     async fn read(&self, _: &str) -> Result<String, HerdrError> {
         Ok(self.screen.lock().unwrap().clone())
@@ -53,10 +62,15 @@ pub(crate) fn id(s: &str) -> EmployeeId {
     EmployeeId::new(s).unwrap()
 }
 pub(crate) fn hire(s: &str) -> Order {
+    hire_with(s, ToolId::Claude, None)
+}
+pub(crate) fn hire_with(s: &str, tool: ToolId, model: Option<&str>) -> Order {
     Order::Hire {
         id: id(s),
         name: "쑥".into(),
         role: "개발자".into(),
+        tool,
+        model: model.map(Into::into),
     }
 }
 pub(crate) fn terminal(name: &str, state: Option<&str>) -> Terminal {
@@ -129,13 +143,28 @@ impl Bench {
 
     /// 채용하고 출근해 idle이 된 쑥.
     async fn with_ssuk() -> Self {
+        let mut b = Self::starting(ToolId::Claude).await;
+        b.status("idle").await;
+        b.settle().await;
+        b
+    }
+
+    /// 출근했지만 아직 상태를 말하지 않은 쑥.
+    async fn starting(tool: ToolId) -> Self {
         let mut b = Self::new().await;
+        b.c.equip(Arc::new(Tools {
+            own: vec![OwnTool {
+                id: "mine".into(),
+                name: "내 도구".into(),
+                command: "mine --go".into(),
+            }],
+            ..Tools::default()
+        }));
         b.c.on_core(CoreEvent::Snapshot(vec![])).await;
-        b.c.order(hire("ssuk")).await.unwrap();
+        b.c.order(hire_with("ssuk", tool, None)).await.unwrap();
         b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
         b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
             .await;
-        b.status("idle").await;
         b.settle().await;
         b
     }
@@ -942,4 +971,138 @@ async fn first_hired_attendee_writes_whatever_the_picking_order() {
     };
     b.c.order(o).await.unwrap();
     assert_eq!(b.meeting().people[0].id, id("ssuk"));
+}
+
+// ---------------------------------------------------------------- 도구
+
+#[tokio::test]
+async fn codex_employee_starts_codex_and_talks_in_the_chat() {
+    let mut b = Bench::starting(ToolId::Codex).await;
+    let run = b.core.runs.lock().unwrap()[0].clone();
+    assert_eq!(run.argv[0], "codex");
+    assert!(run.env[crate::codex::DESK].ends_with("desk.json"));
+    b.status("idle").await;
+    b.say("이름이 뭐야").await;
+    b.hook("UserPromptSubmit", json!({"prompt": "이름이 뭐야"}))
+        .await;
+    b.hook("Stop", json!({"last_assistant_message": "쑥이에요"}))
+        .await;
+    b.status("done").await;
+    let d = b.desk();
+    assert_eq!((d.presence, d.pending.len()), (Presence::Done, 0));
+    let said = |t: &str| Item::Said {
+        text: t.into(),
+        done: true,
+    };
+    assert_eq!(d.chat.items.last(), Some(&said("쑥이에요")));
+    assert!(!format!("{:?}", d.chat.items).contains("채팅으로 받지 못했어요"));
+}
+
+#[tokio::test]
+async fn long_words_left_in_codex_get_one_enter() {
+    let mut b = Bench::starting(ToolId::Codex).await;
+    b.status("idle").await;
+    *b.core.send_fails.lock().unwrap() = true;
+    b.say("긴 글").await;
+    assert_eq!(*b.core.entered.lock().unwrap(), ["dot-ssuk"]);
+    assert_eq!(b.unsent(), [""; 0]);
+    // 쉬고 있지 않으면 무엇을 묻는 화면일 수 있어 누르지 않음
+    *b.core.send_blocks.lock().unwrap() = true;
+    b.say("또").await;
+    assert_eq!(b.core.entered.lock().unwrap().len(), 1);
+    assert_eq!(b.unsent(), ["또"]);
+}
+
+#[tokio::test]
+async fn claude_never_gets_an_extra_enter() {
+    let mut b = Bench::with_ssuk().await;
+    *b.core.send_fails.lock().unwrap() = true;
+    b.say("긴 글").await;
+    assert!(b.core.entered.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn title_talk_of_codex_is_not_shown() {
+    let mut b = Bench::starting(ToolId::Codex).await;
+    b.status("idle").await;
+    let session = b.desk().employee.session;
+    let other = Uuid::new_v4();
+    let title = "Generate a concise, single-line task title of at most 36 characters";
+    b.hook(
+        "UserPromptSubmit",
+        json!({"session_id": other, "prompt": title}),
+    )
+    .await;
+    b.hook(
+        "Stop",
+        json!({"session_id": other, "last_assistant_message": "{}"}),
+    )
+    .await;
+    let d = b.desk();
+    assert_eq!((d.employee.session, d.chat.items.len()), (session, 0));
+}
+
+#[tokio::test]
+async fn codex_without_trusted_hooks_says_why_the_answer_is_missing() {
+    let mut b = Bench::starting(ToolId::Codex).await;
+    b.status("idle").await;
+    b.say("안녕").await;
+    b.status("working").await;
+    b.status("done").await;
+    let d = b.desk();
+    assert!(d.pending.is_empty());
+    assert_eq!(d.screen, NO_BUTTONS);
+    assert!(
+        matches!(d.chat.items.last(), Some(Item::Notice { text }) if text.contains("훅")),
+        "{:?}",
+        d.chat.items
+    );
+}
+
+#[tokio::test]
+async fn own_tool_without_status_is_shown_on_its_screen() {
+    let mut b = Bench::starting(ToolId::Own("mine".into())).await;
+    let run = b.core.runs.lock().unwrap()[0].clone();
+    assert_eq!(run.argv, ["mine", "--go"]);
+    b.say("안녕").await;
+    assert!(b.core.sent.lock().unwrap().is_empty());
+    b.at(10_000).await;
+    b.settle().await;
+    let d = b.desk();
+    assert_eq!(d.presence, Presence::Unknown);
+    assert!(matches!(d.screen, ScreenWish::Open { .. }));
+    // 화면이 보이는 채로 보냄. 답은 화면에서 봄
+    assert_eq!(*b.core.sent.lock().unwrap(), ["안녕"]);
+    assert!(d.pending.is_empty());
+    let mine = Item::Me {
+        text: "안녕".into(),
+    };
+    assert_eq!(d.chat.items.last(), Some(&mine));
+}
+
+#[tokio::test]
+async fn own_tool_cannot_join_a_meeting() {
+    let mut b = Bench::starting(ToolId::Own("mine".into())).await;
+    b.c.order(hire("mint")).await.unwrap();
+    b.c.order(Order::Meet {
+        topic: "안건".into(),
+        people: vec![id("ssuk"), id("mint")],
+        limit: 2,
+    })
+    .await
+    .unwrap();
+    assert!(b.c.view().meetings.is_empty());
+}
+
+#[tokio::test]
+async fn missing_model_keeps_the_employee_home() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire_with("ssuk", ToolId::Claude, Some("gone")))
+        .await
+        .unwrap();
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    assert!(b.core.runs.lock().unwrap().is_empty());
+    assert!(b.desk().failed.unwrap().contains("모델"));
 }

@@ -1,0 +1,267 @@
+use super::*;
+use crate::employee::EmployeeId;
+use std::{collections::HashMap, sync::Mutex};
+
+fn ssuk(tool: ToolId, model: Option<&str>) -> Employee {
+    let mut e = Employee::new(
+        EmployeeId::new("ssuk").unwrap(),
+        "쑥".into(),
+        "개발자".into(),
+    );
+    e.tool = tool;
+    e.model = model.map(Into::into);
+    e
+}
+
+fn local() -> LocalModel {
+    LocalModel::new("집 서버", "http://localhost:18702/v1/", "qwen").unwrap()
+}
+
+fn launch(t: &Tools, e: &Employee) -> Launch {
+    let dir = tempfile::tempdir().unwrap();
+    t.launch(e, "", dir.path(), 4100).unwrap()
+}
+
+#[test]
+fn old_files_still_open() {
+    // 도구가 생기기 전에 저장한 직원은 Claude Code로 일함
+    let mut v = serde_json::to_value(ssuk(ToolId::Codex, Some("m"))).unwrap();
+    v.as_object_mut().unwrap().remove("tool");
+    v.as_object_mut().unwrap().remove("model");
+    let e: Employee = serde_json::from_value(v).unwrap();
+    assert_eq!((e.tool, e.model), (ToolId::Claude, None));
+    let t: Tools = serde_json::from_str(r#"{"version":1}"#).unwrap();
+    assert_eq!(t, Tools::default());
+}
+
+#[test]
+fn defaults_follow_the_settings_of_the_tool() {
+    let t = Tools::default();
+    let l = launch(&t, &ssuk(ToolId::Claude, None));
+    assert_eq!(l.argv[0], "claude");
+    assert!(l.env.is_empty());
+    for part in ["--model", "--permission-mode"] {
+        assert!(!l.argv.iter().any(|a| a == part), "{part}");
+    }
+    let l = launch(&t, &ssuk(ToolId::Codex, None));
+    assert_eq!(l.argv[0], "codex");
+    for part in ["-m", "--ask-for-approval", "--sandbox"] {
+        assert!(!l.argv.iter().any(|a| a == part), "{part}");
+    }
+}
+
+#[test]
+fn chosen_model_program_and_rule_are_used() {
+    let setup = Setup {
+        model: Some("opus".into()),
+        ask_always: true,
+        program: Some(r"D:\bin\it.exe".into()),
+    };
+    let t = Tools {
+        claude: setup.clone(),
+        codex: setup,
+        ..Tools::default()
+    };
+    let has = |l: &Launch, pair: [&str; 2]| l.argv.windows(2).any(|w| w == pair);
+    let l = launch(&t, &ssuk(ToolId::Claude, None));
+    assert_eq!(l.argv[0], r"D:\bin\it.exe");
+    assert!(has(&l, ["--model", "opus"]) && has(&l, ["--permission-mode", "manual"]));
+    let l = launch(&t, &ssuk(ToolId::Codex, None));
+    assert_eq!(l.argv[0], r"D:\bin\it.exe");
+    assert!(has(&l, ["-m", "opus"]) && has(&l, ["--ask-for-approval", "on-request"]));
+    assert!(has(&l, ["--sandbox", "read-only"]));
+}
+
+#[test]
+fn login_never_goes_to_a_local_model() {
+    let m = local();
+    let t = Tools {
+        models: vec![m.clone()],
+        ..Tools::default()
+    };
+    let l = launch(&t, &ssuk(ToolId::Claude, Some(&m.id)));
+    assert_eq!(l.env["ANTHROPIC_BASE_URL"], "http://localhost:18702");
+    // 비우지 않으면 사용자의 로그인 토큰이 그 주소로 감
+    for key in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] {
+        assert_eq!(l.env[key], "", "{key}");
+    }
+    assert!(!l.env["ANTHROPIC_AUTH_TOKEN"].is_empty());
+    for key in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"] {
+        assert_eq!(l.env[key], "qwen", "{key}");
+    }
+    let l = launch(&t, &ssuk(ToolId::Codex, Some(&m.id)));
+    let all = l.argv.join(" ");
+    assert!(
+        all.contains(r#"base_url="http://localhost:18702/v1""#),
+        "{all}"
+    );
+    assert!(all.contains(r#"model_provider="dot-local""#), "{all}");
+    assert!(!all.contains("requires_openai_auth"), "{all}");
+}
+
+#[test]
+fn missing_model_or_tool_does_not_fall_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Tools::default();
+    // 없어진 모델 대신 사용자의 계정으로 일하지 않음
+    for e in [
+        ssuk(ToolId::Claude, Some("gone")),
+        ssuk(ToolId::Own("gone".into()), None),
+    ] {
+        assert!(t.launch(&e, "", dir.path(), 4100).is_err());
+    }
+}
+
+#[test]
+fn own_command_is_split_like_a_shell() {
+    assert_eq!(
+        words(r#"  "C:\Program Files\x\a.exe" --say "안녕 쑥"  b\c "#),
+        [r"C:\Program Files\x\a.exe", "--say", "안녕 쑥", r"b\c"]
+    );
+    assert!(words("  ").is_empty());
+}
+
+#[test]
+fn address_with_a_secret_is_refused() {
+    let m = local();
+    assert_eq!(m.address, "http://localhost:18702");
+    for bad in [
+        "localhost:1",
+        "https://a.b",
+        "http://",
+        "http://me:pw@host",
+        "http://host/v1?key=abc",
+        "http://ho st",
+    ] {
+        assert!(LocalModel::new("a", bad, "m").is_err(), "{bad}");
+    }
+}
+
+// ---------------------------------------------------------------- 확인
+
+#[derive(Default)]
+struct FakeProbe {
+    says: HashMap<&'static str, &'static str>,
+    posts: HashMap<&'static str, (u16, &'static str)>,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl Probe for FakeProbe {
+    fn find(&self, program: &str) -> Option<PathBuf> {
+        let known = self.says.keys().any(|k| k.starts_with(program));
+        known.then(|| program.into())
+    }
+    async fn run(&self, program: &Path, args: &[&str]) -> Option<String> {
+        let line = format!("{} {}", program.display(), args.join(" "));
+        self.says.get(line.as_str()).map(|s| s.to_string())
+    }
+    async fn ask(&self, url: &str, body: Option<Value>) -> Result<(u16, String), String> {
+        let tools = body.is_some_and(|b| b["tools"].is_array());
+        self.asked.lock().unwrap().push(format!("{url} {tools}"));
+        match self.posts.iter().find(|(k, _)| url.ends_with(**k)) {
+            Some((_, (code, text))) => Ok((*code, text.to_string())),
+            None => Err("연결하지 못했어요".into()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn check_reads_only_what_it_needs() {
+    let p = FakeProbe {
+        says: [
+            ("claude --version", "2.1.318 (Claude Code)\n"),
+            (
+                "claude auth status",
+                r#"{"loggedIn": true, "email": "someone@example.com"}"#,
+            ),
+            ("codex --version", "codex-cli 0.170.0"),
+            ("codex login status", "Not logged in"),
+            ("git --version", "git version 2.50.0"),
+        ]
+        .into(),
+        ..FakeProbe::default()
+    };
+    let t = Tools {
+        own: vec![OwnTool {
+            id: "a".into(),
+            name: "내 도구".into(),
+            command: "mine --go".into(),
+        }],
+        ..Tools::default()
+    };
+    let s = check(&p, &t).await;
+    let claude = &s.tools[&ToolId::Claude];
+    assert_eq!(claude.version.as_deref(), Some("2.1.318"));
+    assert_eq!(claude.login, Some(true));
+    let codex = &s.tools[&ToolId::Codex];
+    assert_eq!(codex.version.as_deref(), Some("0.170.0"));
+    assert_eq!(codex.login, Some(false));
+    assert_eq!(s.tools[&ToolId::Own("a".into())].program, None);
+    assert_eq!(s.git.as_deref(), Some("2.50.0"));
+    assert!(!format!("{s:?}").contains("example.com"));
+}
+
+#[tokio::test]
+async fn unreadable_login_is_not_called_logged_out() {
+    let p = FakeProbe {
+        says: [("claude --version", "3.0.0"), ("claude auth status", "??")].into(),
+        ..FakeProbe::default()
+    };
+    let s = check(&p, &Tools::default()).await;
+    assert_eq!(s.tools[&ToolId::Claude].login, None);
+    assert_eq!(s.tools[&ToolId::Codex], ToolState::default());
+}
+
+#[tokio::test]
+async fn model_check_asks_with_tools() {
+    let p = FakeProbe {
+        posts: [
+            (
+                "/v1/models",
+                (200, r#"{"data":[{"id":"qwen"},{"id":"gemma"}]}"#),
+            ),
+            ("/v1/messages", (200, "{}")),
+            (
+                "/v1/responses",
+                (
+                    400,
+                    r#"{"error":{"message":"gemma does not support tools"}}"#,
+                ),
+            ),
+        ]
+        .into(),
+        ..FakeProbe::default()
+    };
+    let s = check_model(&p, &local()).await;
+    assert_eq!(s.names, Ok(vec!["qwen".into(), "gemma".into()]));
+    assert_eq!((s.claude, s.codex), (Fit::Works, Fit::NoTools));
+    let asked = p.asked.lock().unwrap().clone();
+    assert!(asked.contains(&"http://localhost:18702/v1/messages true".into()));
+    assert!(asked.contains(&"http://localhost:18702/v1/responses true".into()));
+}
+
+#[tokio::test]
+async fn unreachable_model_is_asked_only_once() {
+    let p = FakeProbe::default();
+    let s = check_model(&p, &local()).await;
+    assert!(s.names.is_err());
+    assert!(matches!(s.claude, Fit::Failed(_)));
+    assert_eq!(p.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn model_without_that_door() {
+    let p = FakeProbe {
+        posts: [
+            ("/v1/models", (200, r#"{"data":[]}"#)),
+            ("/v1/messages", (404, "404 page not found")),
+            ("/v1/responses", (500, r#"{"error":"그런 모델이 없음"}"#)),
+        ]
+        .into(),
+        ..FakeProbe::default()
+    };
+    let s = check_model(&p, &local()).await;
+    assert_eq!(s.claude, Fit::NoDoor);
+    assert_eq!(s.codex, Fit::Failed("그런 모델이 없음".into()));
+}

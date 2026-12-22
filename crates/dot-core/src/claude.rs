@@ -1,9 +1,10 @@
 //! Claude Code를 직원으로 실행하고, 그 훅을 읽음.
 
-use crate::employee::Employee;
+use crate::employee::{Employee, role_text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
 };
@@ -31,8 +32,14 @@ pub struct HookFiles {
     pub role: PathBuf,
 }
 
-/// `notes`는 회사 직원 모두에게 알릴 것.
-pub fn write_hook_files(dir: &Path, notes: &str, e: &Employee, port: u16) -> io::Result<HookFiles> {
+/// `env`는 사용자의 설정 파일보다 앞섬.
+pub fn write_hook_files(
+    dir: &Path,
+    notes: &str,
+    e: &Employee,
+    port: u16,
+    env: &BTreeMap<String, String>,
+) -> io::Result<HookFiles> {
     std::fs::create_dir_all(dir)?;
     let hooks: Map<String, Value> = EVENTS
         .iter()
@@ -51,22 +58,20 @@ pub fn write_hook_files(dir: &Path, notes: &str, e: &Employee, port: u16) -> io:
             (event.into(), json!([{"hooks": [hook]}]))
         })
         .collect();
-    let mut role = format!(
-        "당신의 이름은 {}이고 직무는 {}입니다. 사용자는 당신에게 일을 맡기는 사장입니다.\n",
-        e.name, e.role
-    );
-    if !notes.trim().is_empty() {
-        role += &format!("\n# 모두에게 알릴 것\n\n{}\n", notes.trim());
+    let mut settings = json!({"hooks": hooks});
+    if !env.is_empty() {
+        settings["env"] = json!(env);
     }
     let files = HookFiles {
         settings: dir.join("settings.json"),
         role: dir.join("role.md"),
     };
-    std::fs::write(&files.settings, json!({"hooks": hooks}).to_string())?;
-    std::fs::write(&files.role, role)?;
+    std::fs::write(&files.settings, settings.to_string())?;
+    std::fs::write(&files.role, role_text(e, notes))?;
     Ok(files)
 }
 
+/// 프로그램 이름을 뺀 인자.
 pub fn launch_argv(e: &Employee, f: &HookFiles) -> Vec<String> {
     let session = if e.has_talked {
         "--resume"
@@ -74,7 +79,6 @@ pub fn launch_argv(e: &Employee, f: &HookFiles) -> Vec<String> {
         "--session-id"
     };
     vec![
-        "claude".into(),
         session.into(),
         e.session.to_string(),
         "--append-system-prompt-file".into(),

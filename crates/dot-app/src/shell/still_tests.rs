@@ -41,7 +41,7 @@ fn screens() -> Vec<(&'static str, H)> {
     asked.presence = Presence::Waiting;
     let mut list = show(busy_company());
     list.state_mut().shell.chosen.clear();
-    let mut hire = show(busy_company());
+    let mut hire = show(with_tools(busy_company()));
     hire.run_steps(2);
     hire.get_by_label("새 직원 채용").click();
     let info = show(building(1, desk(&[])));
@@ -56,6 +56,7 @@ fn screens() -> Vec<(&'static str, H)> {
         ("info", info),
     ];
     all.extend(rooms());
+    all.extend(tool_rooms());
     all.extend(empty_views().into_iter().map(|(n, v)| (n, show(v))));
     all
 }
@@ -207,4 +208,20 @@ fn list_keeps_its_width_when_it_gets_long() {
     h.set_size([1280.0, 700.0].into());
     h.run_steps(10);
     assert_eq!(wide(&h), before);
+}
+
+#[test]
+fn hire_form_stays_when_a_tool_is_chosen() {
+    let mut h = show(with_tools(busy_company()));
+    h.get_by_label("새 직원 채용").click();
+    h.run_steps(3);
+    let before: Vec<_> = spots(&h)
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("Button "))
+        .collect();
+    for name in ["Codex", "내 도구", "Claude Code", "집 서버"] {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+        assert_eq!(moved(&before, &h), [], "{name}");
+    }
 }

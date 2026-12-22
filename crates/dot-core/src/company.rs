@@ -4,12 +4,13 @@
 
 use crate::{
     chat::{Answered, Chat, Entry, Item},
-    claude::{Change, Hook, launch_argv, write_hook_files},
+    claude::{Change, Hook, HookCall},
     employee::{Employee, EmployeeId},
     herdr::{Attached, CoreEvent, HerdrError, Line, Run, Sent, Status, Terminal},
     hooks::{Answer, AskId, HookServer, Incoming, Tokens},
     meeting::{self, Meeting, Person, is_meeting},
     store::{CompanyFile, Store, StoreError},
+    tools::{ToolId, Tools},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -42,6 +43,9 @@ const COLS: u16 = 120;
 const ROWS: u16 = 40;
 const AWAY_NOTICE: &str = "앱이 꺼진 동안의 대화는 여기에 없어요";
 const ENDED: &str = "직원이 말을 받기 전에 퇴근했어요";
+const UNHEARD_NOTICE: &str = "Codex의 답을 채팅으로 받지 못했어요. 도구 화면에서 답을 볼 수 있어요. 채팅으로 받으려면 다시 출근시키고, Codex가 훅(hooks)을 물으면 확인한 뒤 신뢰해 주세요";
+/// Codex가 대화의 제목을 지으려고 스스로 하는 말.
+const TITLE_TALK: &str = "Generate a concise, single-line task title";
 const FRESH_NOTICE: &str = "새 대화로 시작했어요";
 
 // ---------------------------------------------------------------- 화면과 주고받는 것
@@ -56,6 +60,9 @@ pub enum Order {
         id: EmployeeId,
         name: String,
         role: String,
+        tool: ToolId,
+        /// 도구실에 등록한 모델의 아이디.
+        model: Option<String>,
     },
     ClockIn(EmployeeId),
     ClockOut(EmployeeId),
@@ -200,6 +207,10 @@ pub enum Refused {
     MeetingOpen,
     #[error("일하고 있는 직원이 있어요")]
     SomeoneIsWorking,
+    #[error("http://로 시작하고 비밀번호나 키가 없는 주소만 쓸 수 있어요")]
+    BadAddress,
+    #[error("이 도구나 모델을 쓰는 직원이 있어요")]
+    ToolInUse,
     #[error("herdr-core와 이어지지 않았어요")]
     CoreMissing,
 }
@@ -211,6 +222,8 @@ pub enum Refused {
 pub trait Core: Send + Sync {
     async fn run(&self, run: Run) -> Result<String, HerdrError>;
     async fn send(&self, name: &str, text: &str) -> Result<Sent, HerdrError>;
+    /// 엔터 한 번.
+    async fn enter(&self, name: &str) -> Result<(), HerdrError>;
     async fn read(&self, name: &str) -> Result<String, HerdrError>;
     async fn kill(&self, name: &str) -> Result<(), HerdrError>;
     async fn remove(&self, name: &str) -> Result<(), HerdrError>;
@@ -224,6 +237,9 @@ impl Core for Line {
     }
     async fn send(&self, name: &str, text: &str) -> Result<Sent, HerdrError> {
         self.get().await?.send(name, text).await
+    }
+    async fn enter(&self, name: &str) -> Result<(), HerdrError> {
+        self.get().await?.enter(name).await
     }
     async fn read(&self, name: &str) -> Result<String, HerdrError> {
         self.get().await?.read(name).await
@@ -272,6 +288,9 @@ struct Live {
     /// 처음 여는 화면을 이미 열어 봤는지.
     looked: bool,
     leaving: bool,
+    /// 말을 보냈는지, 훅이 하나라도 왔는지.
+    told: bool,
+    heard: bool,
 }
 
 impl Live {
@@ -284,6 +303,8 @@ impl Live {
             blocked: None,
             looked: false,
             leaving: false,
+            told: false,
+            heard: false,
         }
     }
 
@@ -293,6 +314,9 @@ impl Live {
 }
 
 struct Seat {
+    tool: ToolId,
+    /// 도구가 스스로 하는 대화. 직원의 말이 아님.
+    stray: Option<Uuid>,
     /// 화면에 준 것과 나눠 가짐. 바뀔 때만 복사됨.
     chat: Arc<Chat>,
     live: Option<Live>,
@@ -312,8 +336,10 @@ struct Seat {
 }
 
 impl Seat {
-    fn new(chat: Chat) -> Self {
+    fn new(chat: Chat, tool: ToolId) -> Self {
         Self {
+            tool,
+            stray: None,
             chat: Arc::new(chat),
             live: None,
             screen: ScreenWish::Closed,
@@ -371,7 +397,7 @@ impl Seat {
             return Presence::Waiting;
         }
         let Some(status) = &live.status else {
-            return if live.reported {
+            return if live.reported || (live.looked && !self.tool.answers()) {
                 Presence::Unknown
             } else {
                 Presence::Starting
@@ -388,6 +414,24 @@ impl Seat {
             "error" => Presence::Trouble,
             _ => Presence::Unknown,
         }
+    }
+
+    /// 상태를 말하기 전에는 폴더를 믿을지 묻는 화면일 수 있음. 글과 엔터가 그 답이 되면 안 됨.
+    /// 상태를 말하지 않는 도구에는 화면을 보여 준 뒤에 보냄.
+    fn can_hear(&self) -> bool {
+        let ready = |l: &Live| l.reported || (l.looked && !self.tool.answers());
+        self.live.as_ref().is_none_or(ready)
+    }
+
+    /// 도구가 스스로 하는 대화의 훅인지.
+    fn is_stray(&mut self, call: &HookCall) -> bool {
+        if let Hook::Prompt { text } = &call.hook
+            && self.tool == ToolId::Codex
+            && text.starts_with(TITLE_TALK)
+        {
+            self.stray = Some(call.session);
+        }
+        self.stray == Some(call.session)
     }
 
     fn doing(&self) -> Option<String> {
@@ -426,6 +470,7 @@ pub struct Company {
     state: CoreState,
     store: Store,
     file: CompanyFile,
+    tools: Arc<Tools>,
     hooks: HookServer,
     tokens: Tokens,
     seats: HashMap<EmployeeId, Seat>,
@@ -460,6 +505,7 @@ impl Company {
             state: CoreState::Connecting,
             store,
             file,
+            tools: Arc::default(),
             hooks,
             tokens,
             seats: HashMap::new(),
@@ -480,7 +526,7 @@ impl Company {
             let mut chat = Chat::default();
             let entries = c.store.entries(&e.id)?;
             entries.iter().for_each(|x| chat.apply(x));
-            let mut seat = Seat::new(chat);
+            let mut seat = Seat::new(chat, e.tool.clone());
             let last = entries.iter().rev().find_map(|x| match x {
                 Entry::Hook(Hook::Prompt { text }) => Some(text),
                 _ => None,
@@ -496,6 +542,11 @@ impl Company {
         Ok(c)
     }
 
+    /// 도구실이 바뀌면 알려 줌. 다음 출근부터 씀.
+    pub fn equip(&mut self, tools: Arc<Tools>) {
+        self.tools = tools;
+    }
+
     pub async fn order(&mut self, o: Order) -> Result<(), Refused> {
         match o {
             Order::EditCompany { name, notes } => {
@@ -503,14 +554,21 @@ impl Company {
                 self.file.notes = notes;
                 self.save();
             }
-            Order::Hire { id, name, role } => {
+            Order::Hire {
+                id,
+                name,
+                role,
+                tool,
+                model,
+            } => {
                 if self.seats.contains_key(&id) {
                     return Err(Refused::IdTaken);
                 }
-                let e = Employee::new(id.clone(), name, role);
+                let mut e = Employee::new(id.clone(), name, role);
+                (e.tool, e.model) = (tool.clone(), model);
                 self.keep_token(&e);
                 self.file.employees.push(e);
-                self.seats.insert(id, Seat::new(Chat::default()));
+                self.seats.insert(id, Seat::new(Chat::default(), tool));
                 self.save();
             }
             Order::ClockIn(id) => self.clock_in(&id)?,
@@ -581,16 +639,20 @@ impl Company {
         };
         seat.failed = None;
         let dir = self.store.hook_dir(id);
-        let files = match write_hook_files(&dir, &self.file.notes, e, self.hooks.port) {
-            Ok(f) => f,
-            Err(e) => {
-                seat.failed = Some(e.to_string());
+        let how = self
+            .tools
+            .launch(e, &self.file.notes, &dir, self.hooks.port);
+        let how = match how {
+            Ok(h) => h,
+            Err(why) => {
+                seat.failed = Some(why);
                 return Ok(());
             }
         };
         seat.live = Some(Live::new(None, self.now));
         let run = Run {
-            argv: launch_argv(e, &files),
+            argv: how.argv,
+            env: how.env,
             name: id.terminal_name(),
             cwd: self.file.folder.clone(),
             labels: [("dot".to_string(), id.to_string())].into(),
@@ -660,7 +722,8 @@ impl Company {
     fn meet(&mut self, topic: String, ids: &[EmployeeId], limit: usize) -> Result<(), Refused> {
         let staff = self.file.employees.iter();
         let people: Vec<_> = staff
-            .filter(|e| ids.contains(&e.id))
+            // 답을 받을 길이 없는 도구는 차례가 끝난 것을 알 수 없음
+            .filter(|e| ids.contains(&e.id) && e.tool.answers())
             .map(|e| Person::new(e.id.clone(), e.name.clone(), e.role.clone()))
             .collect();
         if topic.trim().is_empty() || !(2..=meeting::SEATS).contains(&people.len()) {
@@ -832,8 +895,7 @@ impl Company {
         let Some(seat) = self.seats.get_mut(id).filter(|s| s.sending.is_none()) else {
             return;
         };
-        // 상태를 말하기 전에는 폴더를 믿을지 묻는 화면일 수 있음. 글과 엔터가 그 답이 되면 안 됨
-        if seat.live.as_ref().is_some_and(|l| !l.reported) {
+        if !seat.can_hear() {
             return;
         }
         // 결재를 기다리는 동안에는 글과 엔터가 허용이나 거절이 될 수 있음. 답한 뒤 상태가 바뀌면 보냄
@@ -853,11 +915,18 @@ impl Company {
             }
         }
         seat.sending = Some(text.clone());
+        let codex = seat.tool == ToolId::Codex;
         let (core, tx, who) = (self.core.clone(), self.tx.clone(), id.clone());
         tokio::spawn(async move {
             let failed = match core.send(&who.terminal_name(), &text).await {
                 // 고르는 화면이 열리는 명령은 일을 시작하지 않음
                 Ok(s) if s.started || is_command(&text) => None,
+                // Codex는 긴 글을 입력 칸에 두고 시작하지 않을 때가 있음.
+                // 쉬고 있지 않으면 엔터가 다른 물음의 답이 될 수 있어 누르지 않음
+                Ok(s) if codex && s.idle => {
+                    let done = core.enter(&who.terminal_name()).await;
+                    done.err().map(|e| e.to_string())
+                }
                 Ok(_) => Some("직원이 말을 받지 않았어요. 도구 화면을 확인해 주세요".into()),
                 Err(e) => Some(e.to_string()),
             };
@@ -954,11 +1023,15 @@ impl Company {
             CoreEvent::Status { address, status } => {
                 let now = self.now;
                 if let Some((id, s)) = self.at(&address) {
-                    let failed = status.as_ref().is_some_and(|s| s.state == "error");
+                    let is = |state| status.as_ref().is_some_and(|s| s.state == state);
+                    let (failed, done) = (is("error"), is("done"));
                     s.set_status(status, now);
                     let id = id.clone();
                     if failed {
                         self.stuck(&id, "직원에게 문제가 생겼어요");
+                    }
+                    if done {
+                        self.unheard(&id);
                     }
                     self.send_next(&id);
                 }
@@ -967,6 +1040,23 @@ impl Company {
                 self.finished(&address);
             }
         }
+    }
+
+    /// 일을 마쳤는데 훅이 하나도 오지 않음. Codex에서 훅을 신뢰하지 않은 것임.
+    fn unheard(&mut self, id: &EmployeeId) {
+        let Some(seat) = self.seats.get_mut(id) else {
+            return;
+        };
+        let silent = |l: &Live| l.told && !l.heard;
+        if seat.tool != ToolId::Codex || !seat.live.as_ref().is_some_and(silent) {
+            return;
+        }
+        seat.open(Why::NoButtons);
+        for text in std::mem::take(&mut seat.pending) {
+            self.record(id, Entry::Hook(Hook::Prompt { text }));
+        }
+        let text = UNHEARD_NOTICE.into();
+        self.record(id, Entry::Notice { text });
     }
 
     fn at(&mut self, address: &str) -> Option<(&EmployeeId, &mut Seat)> {
@@ -1033,6 +1123,15 @@ impl Company {
     pub async fn on_hook(&mut self, i: Incoming) {
         match i {
             Incoming::Hook { employee, call } => {
+                let Some(seat) = self.seats.get_mut(&employee) else {
+                    return;
+                };
+                if let Some(live) = &mut seat.live {
+                    live.heard = true;
+                }
+                if seat.is_stray(&call) {
+                    return;
+                }
                 self.follow_session(&employee, call.session);
                 if matches!(call.hook, Hook::Prompt { .. }) {
                     self.change(&employee, |e| e.has_talked = true);
@@ -1116,6 +1215,9 @@ impl Company {
             let Some(live) = &mut seat.live else { continue };
             if !live.reported && !live.looked && now >= live.since + SILENCE {
                 live.looked = true;
+                if !seat.tool.answers() {
+                    free.push(id.clone());
+                }
                 if live.address.is_some() && seat.screen == ScreenWish::Closed {
                     seat.screen = ScreenWish::Open {
                         why: Why::FirstStart,
@@ -1148,6 +1250,19 @@ impl Company {
                     return;
                 };
                 seat.sending = None;
+                if let Some(live) = &mut seat.live {
+                    live.told |= failed.is_none();
+                }
+                // 받았다고 알려 줄 길이 없는 도구임
+                let mute = !seat.tool.answers() && failed.is_none() && !is_command(&text);
+                if let Some(at) = seat.pending.iter().position(|p| mute && *p == text) {
+                    seat.pending.remove(at);
+                    let text = text.clone();
+                    self.record(&who, Entry::Hook(Hook::Prompt { text }));
+                }
+                let Some(seat) = self.seats.get_mut(&who) else {
+                    return;
+                };
                 let gone = seat.live.is_none() && !is_command(&text);
                 if let Some(why) = failed.or(gone.then(|| ENDED.into())) {
                     self.not_sent(&who, text, why);
@@ -1233,6 +1348,11 @@ impl Company {
             save_error: self.save_error.clone(),
             meetings: self.meetings.clone(),
         }
+    }
+
+    pub fn staff(&self) -> impl Iterator<Item = (&Employee, Presence)> {
+        let all = self.file.employees.iter();
+        all.filter_map(|e| Some((e, self.seats.get(&e.id)?.presence(self.state))))
     }
 
     /// 나를 기다리는 회의.

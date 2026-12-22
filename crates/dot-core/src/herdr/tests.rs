@@ -67,6 +67,7 @@ async fn hello_then_frames() {
         name: "dot-ssuk".into(),
         cwd: r"C:\work".into(),
         labels: [("dot".into(), "ssuk".into())].into(),
+        env: [("A".into(), String::new())].into(),
         cols: 120,
         rows: 40,
     };
@@ -78,6 +79,7 @@ async fn hello_then_frames() {
     assert_eq!(q["params"]["cwd"], r"C:\work");
     assert_eq!(q["params"]["no_parent"], true);
     assert_eq!(q["params"]["labels"], json!({"dot": "ssuk"}));
+    assert_eq!(q["params"]["env"], json!({"A": ""}));
     assert_eq!(q["params"]["size"], json!({"cols": 120, "rows": 40}));
     core.reply(&q["id"], json!({"address": "t3"})).await;
     assert_eq!(call.await.unwrap().unwrap(), "t3");
@@ -95,7 +97,8 @@ async fn send_reports_not_started() {
         json!({"started": false, "status": "idle", "turn": 1}),
     )
     .await;
-    assert!(!call.await.unwrap().unwrap().started);
+    let sent = call.await.unwrap().unwrap();
+    assert_eq!((sent.started, sent.idle), (false, true));
 }
 
 #[tokio::test]
@@ -290,4 +293,35 @@ async fn stuck_hc_is_given_up() {
     let r = stop_session(&hc, "dot-test").await;
     assert!(matches!(r, Err(HerdrError::Timeout)), "{r:?}");
     assert!(began.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_waits_for_a_program_that_is_still_starting() {
+    let (herdr, mut core) = FakeCore::meet().await;
+    let call = tokio::spawn(async move { herdr.send("dot-ssuk", "안녕").await });
+    for _ in 0..2 {
+        let q = core.request().await;
+        assert_eq!(q["params"]["text"], "안녕");
+        let message = "t1 is still starting: its output has not settled";
+        let v = json!({"jsonrpc": "2.0", "id": q["id"], "error": {"code": -32000, "message": message, "data": {"kind": "unavailable"}}});
+        core.write(0, v.to_string().as_bytes()).await;
+    }
+    let q = core.request().await;
+    core.reply(&q["id"], json!({"started": true, "status": "idle"}))
+        .await;
+    assert!(call.await.unwrap().unwrap().started);
+}
+
+#[tokio::test]
+async fn enter_presses_one_key() {
+    let (herdr, mut core) = FakeCore::meet().await;
+    let call = tokio::spawn(async move { herdr.enter("dot-ssuk").await });
+    let q = core.request().await;
+    assert_eq!(q["method"], "terminal.keys");
+    assert_eq!(
+        q["params"],
+        json!({"terminal": "dot-ssuk", "keys": ["enter"]})
+    );
+    core.reply(&q["id"], json!({"status": "idle"})).await;
+    call.await.unwrap().unwrap();
 }

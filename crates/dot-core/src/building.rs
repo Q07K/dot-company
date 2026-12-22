@@ -1,18 +1,22 @@
 //! 건물. 층마다 herdr 세션, 훅 서버, 저장 폴더를 따로 두고 회사 하나씩 엶. 화면은 이것만 부름.
 
 use crate::{
-    company::{Company, Core, Order, Refused, View},
-    employee::EmployeeId,
+    company::{Company, Core, Order, Presence, Refused, View},
+    employee::{Employee, EmployeeId},
     herdr::{
-        Attached, CoreEvent, HerdrError, Line, find_hc, pipe_for, start_session, stop_session,
+        Attached, CoreEvent, HerdrError, Line, Run, find_hc, pipe_for, start_session, stop_session,
         watch,
     },
     hooks::{HookServer, Incoming, Tokens},
     store::{CompanyFile, Store, StoreError, load_json, save_json},
+    tools::{
+        LocalModel, ModelState, OwnTool, Probe, States, ToolId, ToolOrder, Tools, check,
+        check_model,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -94,6 +98,8 @@ pub enum BuildingOrder {
     /// 열지 못했던 층이면 다시 열어 봄.
     GoTo(FloorId),
     On(FloorId, Order),
+    /// 도구실에서 하는 것.
+    Tool(ToolOrder),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +122,53 @@ pub struct BuildingView {
     pub at: Option<FloorId>,
     /// 그 층의 속. 열지 못했으면 없음.
     pub here: Option<(FloorId, View)>,
+    pub tools: ToolsView,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolsView {
+    pub tools: Arc<Tools>,
+    pub states: Arc<States>,
+    /// 도구를 확인하는 중.
+    pub checking: bool,
+    /// 확인하는 중인 모델.
+    pub asking: BTreeSet<String>,
+    /// 문을 연 층의 직원.
+    pub users: Vec<User>,
+    pub terminal: Option<ToolTerminal>,
+    /// 저장하지 못한 까닭.
+    pub unsaved: Option<String>,
+}
+
+/// 도구를 쓰는 직원 한 명.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    pub tool: ToolId,
+    pub model: Option<String>,
+    pub floor: u32,
+    /// 그 층에서 몇 번째 직원인지. 얼굴을 정함.
+    pub look: usize,
+    pub name: String,
+    pub role: String,
+    pub presence: Presence,
+}
+
+/// 도구실에서 연 터미널.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolTerminal {
+    /// 열 때마다 새 번호.
+    pub number: u64,
+    pub tool: ToolId,
+    pub login: bool,
+    pub stage: Stage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stage {
+    Opening,
+    Open,
+    Ended,
+    Failed(String),
 }
 
 // ---------------------------------------------------------------- 세션
@@ -167,8 +220,32 @@ enum Event {
     Hook(Incoming),
 }
 
+/// 도구실에서 뒤에 돌린 일의 결과.
+enum News {
+    Checked(u64, States),
+    Asked(String, ModelState),
+    /// 연 터미널의 주소.
+    Opened(u64, Result<(Arc<dyn Core>, String), String>),
+    Ended(u64, String),
+}
+
 /// 다음에 처리할 일.
-pub struct Next(Option<(FloorId, u64, Event)>);
+pub struct Next(What);
+
+enum What {
+    Tick,
+    Floor(FloorId, u64, Event),
+    News(News),
+}
+
+/// 도구를 여는 herdr 세션. 회사가 없어도 로그인할 수 있게 층과 따로 둠.
+const TOOL_SESSION: &str = "dot-tools";
+const TOOL_TERMINAL: &str = "dot-tool";
+
+struct Terminal {
+    shown: ToolTerminal,
+    at: Option<(Arc<dyn Core>, String)>,
+}
 
 struct Room {
     company: Company,
@@ -185,6 +262,17 @@ impl Drop for Room {
 
 pub struct Building {
     root: PathBuf,
+    tools: Arc<Tools>,
+    probe: Arc<dyn Probe>,
+    states: Arc<States>,
+    /// 마지막으로 시작한 확인의 번호. 끝나면 None.
+    checking: Option<u64>,
+    tools_unsaved: Option<String>,
+    asking: BTreeSet<String>,
+    terminal: Option<Terminal>,
+    /// 도구 세션을 켜고 끄는 일. 앞의 일이 끝나야 다음 일을 함.
+    tool_door: Option<JoinHandle<()>>,
+    news: (UnboundedSender<News>, UnboundedReceiver<News>),
     sessions: Arc<dyn Sessions>,
     file: BuildingFile,
     rooms: HashMap<FloorId, Room>,
@@ -206,6 +294,7 @@ impl Building {
     pub async fn open(
         root: PathBuf,
         sessions: impl Sessions + 'static,
+        probe: impl Probe + 'static,
     ) -> Result<Building, StoreError> {
         std::fs::create_dir_all(&root)?;
         let path = root.join("building.json");
@@ -213,11 +302,25 @@ impl Building {
         if file.version != VERSION {
             return Err(StoreError::Broken { path });
         }
+        let path = root.join("tools.json");
+        let tools: Tools = load_json(&path)?.unwrap_or_default();
+        if !tools.is_readable() {
+            return Err(StoreError::Broken { path });
+        }
         let (tx, rx) = unbounded_channel();
         let mut ticker = interval(TICK);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut b = Building {
             root,
+            tools: Arc::new(tools),
+            probe: Arc::new(probe),
+            states: Arc::default(),
+            checking: None,
+            tools_unsaved: None,
+            asking: BTreeSet::new(),
+            terminal: None,
+            tool_door: None,
+            news: unbounded_channel(),
             sessions: Arc::new(sessions),
             file,
             rooms: HashMap::new(),
@@ -241,6 +344,7 @@ impl Building {
         if !b.file.last.as_ref().is_some_and(|l| b.is_open(l)) {
             b.file.last = b.any_open();
         }
+        b.check_tools();
         Ok(b)
     }
 
@@ -322,7 +426,8 @@ impl Building {
         let tokens = Tokens::default();
         let (tx, hooks) = unbounded_channel();
         let server = HookServer::start(port, tokens.clone(), tx).await?;
-        let company = Company::new(core, store, server, tokens)?;
+        let mut company = Company::new(core, store, server, tokens)?;
+        company.equip(self.tools.clone());
         Ok(Room {
             company,
             opened,
@@ -377,6 +482,7 @@ impl Building {
                     r.company.order(o).await?;
                 }
             }
+            BuildingOrder::Tool(o) => self.tool_order(o)?,
         }
         Ok(())
     }
@@ -453,6 +559,258 @@ impl Building {
         Ok(())
     }
 
+    // ------------------------------------------------ 도구실
+
+    fn tool_order(&mut self, o: ToolOrder) -> Result<(), Refused> {
+        match o {
+            ToolOrder::Check => self.check_tools(),
+            ToolOrder::Setup(tool, setup) => {
+                self.change_tools(|t| match tool {
+                    ToolId::Claude => t.claude = setup,
+                    ToolId::Codex => t.codex = setup,
+                    ToolId::Own(_) => {}
+                });
+                self.check_tools();
+            }
+            ToolOrder::AddOwn { name, command } => {
+                let own = OwnTool::new(&name, &command);
+                self.change_tools(|t| t.own.push(own));
+                self.check_tools();
+            }
+            ToolOrder::RemoveOwn(id) => {
+                if self.is_used(|e| e.tool == ToolId::Own(id.clone())) {
+                    return Err(Refused::ToolInUse);
+                }
+                self.change_tools(|t| t.own.retain(|o| o.id != id));
+            }
+            ToolOrder::AddModel {
+                name,
+                address,
+                model,
+            } => {
+                let m = LocalModel::new(&name, &address, &model)?;
+                let id = m.id.clone();
+                self.change_tools(|t| t.models.push(m));
+                self.ask_model(&id);
+            }
+            ToolOrder::RemoveModel(id) => {
+                if self.is_used(|e| e.model.as_ref() == Some(&id)) {
+                    return Err(Refused::ToolInUse);
+                }
+                self.change_tools(|t| t.models.retain(|m| m.id != id));
+            }
+            ToolOrder::CheckModel(id) => self.ask_model(&id),
+            ToolOrder::Open { tool, login } => self.open_tool(tool, login),
+            ToolOrder::Close => self.close_tool(),
+        }
+        Ok(())
+    }
+
+    fn change_tools(&mut self, f: impl FnOnce(&mut Tools)) {
+        f(Arc::make_mut(&mut self.tools));
+        let saved = save_json(&self.root.join("tools.json"), &*self.tools);
+        self.tools_unsaved = saved.err().map(|e| e.to_string());
+        for r in self.rooms.values_mut() {
+            r.company.equip(self.tools.clone());
+        }
+    }
+
+    /// 문 닫은 층까지 모두 봄. 읽지 못한 층이 있으면 쓰는 것으로 봄.
+    fn is_used(&self, by: impl Fn(&Employee) -> bool) -> bool {
+        self.file.floors.iter().any(|f| {
+            let file = self.company_file(&f.id);
+            file.map_or(true, |c| c.employees.iter().any(&by))
+        })
+    }
+
+    fn check_tools(&mut self) {
+        self.opened += 1;
+        let number = self.opened;
+        self.checking = Some(number);
+        let (probe, tools, tx) = (self.probe.clone(), self.tools.clone(), self.news.0.clone());
+        tokio::spawn(async move {
+            let states = check(&*probe, &tools).await;
+            let _ = tx.send(News::Checked(number, states));
+        });
+    }
+
+    fn ask_model(&mut self, id: &str) {
+        let Some(m) = self.tools.model(id).cloned() else {
+            return;
+        };
+        if !self.asking.insert(id.into()) {
+            return;
+        }
+        let (probe, tx) = (self.probe.clone(), self.news.0.clone());
+        tokio::spawn(async move {
+            let state = check_model(&*probe, &m).await;
+            let _ = tx.send(News::Asked(m.id, state));
+        });
+    }
+
+    fn at_tool_door(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+        let before = self.tool_door.take();
+        self.tool_door = Some(tokio::spawn(async move {
+            if let Some(b) = before {
+                let _ = b.await;
+            }
+            work.await;
+        }));
+    }
+
+    fn open_tool(&mut self, tool: ToolId, login: bool) {
+        self.close_tool();
+        let mut argv = self.tools.command(&tool);
+        if argv.is_empty() {
+            return;
+        }
+        if login {
+            let words: &[&str] = match tool {
+                ToolId::Claude => &["auth", "login"],
+                ToolId::Codex => &["login"],
+                ToolId::Own(_) => &[],
+            };
+            argv.extend(words.iter().map(|w| w.to_string()));
+        }
+        self.opened += 1;
+        let number = self.opened;
+        self.terminal = Some(Terminal {
+            shown: ToolTerminal {
+                number,
+                tool,
+                login,
+                stage: Stage::Opening,
+            },
+            at: None,
+        });
+        let run = Run {
+            argv,
+            name: TOOL_TERMINAL.into(),
+            cwd: std::env::home_dir().unwrap_or_else(|| self.root.clone()),
+            labels: BTreeMap::new(),
+            env: BTreeMap::new(),
+            cols: 100,
+            rows: 30,
+        };
+        let (sessions, tx) = (self.sessions.clone(), self.news.0.clone());
+        self.at_tool_door(async move {
+            let opening = async {
+                let (core, events) = sessions.start(TOOL_SESSION).await?;
+                // 앱이 갑자기 꺼져 남은 것이 있으면 치움
+                let _ = core.kill(TOOL_TERMINAL).await;
+                let _ = core.remove(TOOL_TERMINAL).await;
+                let address = core.run(run).await?;
+                Ok::<_, HerdrError>((core, events, address))
+            };
+            match opening.await {
+                Ok((core, mut events, address)) => {
+                    let _ = tx.send(News::Opened(number, Ok((core, address))));
+                    tokio::spawn(async move {
+                        while let Some(e) = events.recv().await {
+                            if let CoreEvent::Finished { address } = e
+                                && tx.send(News::Ended(number, address)).is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(News::Opened(number, Err(e.to_string())));
+                }
+            }
+        });
+    }
+
+    fn close_tool(&mut self) {
+        if self.terminal.take().is_none() {
+            return;
+        }
+        let sessions = self.sessions.clone();
+        self.at_tool_door(async move {
+            let _ = sessions.stop(TOOL_SESSION).await;
+        });
+        // 로그인했거나 설정을 바꿨을 수 있음
+        self.check_tools();
+    }
+
+    fn news(&mut self, n: News) {
+        match n {
+            News::Checked(number, states) => {
+                if self.checking == Some(number) {
+                    self.checking = None;
+                    self.states = Arc::new(states);
+                }
+            }
+            News::Asked(id, state) => {
+                self.asking.remove(&id);
+                self.change_tools(|t| {
+                    if let Some(m) = t.models.iter_mut().find(|m| m.id == id) {
+                        m.checked = Some(state);
+                    }
+                });
+            }
+            News::Opened(number, opened) => {
+                if let Some(t) = self.terminal.as_mut().filter(|t| t.shown.number == number) {
+                    match opened {
+                        Ok(at) => {
+                            t.shown.stage = Stage::Open;
+                            t.at = Some(at);
+                        }
+                        Err(why) => t.shown.stage = Stage::Failed(why),
+                    }
+                }
+            }
+            News::Ended(number, address) => {
+                let mine = |t: &&mut Terminal| {
+                    let at = t.at.as_ref().map(|(_, a)| a);
+                    t.shown.number == number && at == Some(&address)
+                };
+                if let Some(t) = self.terminal.as_mut().filter(mine) {
+                    t.shown.stage = Stage::Ended;
+                    self.check_tools();
+                }
+            }
+        }
+    }
+
+    fn tools_view(&self) -> ToolsView {
+        let mut users = vec![];
+        for f in &self.file.floors {
+            let Some(room) = self.rooms.get(&f.id) else {
+                continue;
+            };
+            users.extend(room.company.staff().enumerate().map(|(look, (e, p))| User {
+                tool: e.tool.clone(),
+                model: e.model.clone(),
+                floor: f.number,
+                look,
+                name: e.name.clone(),
+                role: e.role.clone(),
+                presence: p,
+            }));
+        }
+        ToolsView {
+            tools: self.tools.clone(),
+            states: self.states.clone(),
+            checking: self.checking.is_some(),
+            asking: self.asking.clone(),
+            users,
+            terminal: self.terminal.as_ref().map(|t| t.shown.clone()),
+            unsaved: self.tools_unsaved.clone(),
+        }
+    }
+
+    /// 도구실에서 연 터미널에 붙음. 끝난 뒤에도 마지막 화면을 볼 수 있음.
+    pub fn tool_screen(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Option<impl Future<Output = Result<Attached, HerdrError>> + Send + 'static> {
+        let (core, address) = self.terminal.as_ref()?.at.clone()?;
+        Some(async move { core.attach(&address, cols, rows).await })
+    }
+
     fn save(&mut self) {
         if let Err(e) = save_json(&self.root.join("building.json"), &self.file) {
             // 층 목록을 잃으면 다시 켤 때 회사가 안 보이므로 지금 층에 알림
@@ -467,18 +825,23 @@ impl Building {
     /// 기다리다 그만둬도 이벤트를 잃지 않음.
     pub async fn next(&mut self) -> Next {
         tokio::select! {
-            Some(e) = self.rx.recv() => Next(Some(e)),
-            _ = self.ticker.tick() => Next(None),
+            Some((id, opened, e)) = self.rx.recv() => Next(What::Floor(id, opened, e)),
+            Some(n) = self.news.1.recv() => Next(What::News(n)),
+            _ = self.ticker.tick() => Next(What::Tick),
         }
     }
 
     pub async fn handle(&mut self, n: Next) {
-        let Some((id, opened, event)) = n.0 else {
-            let now = Instant::now();
-            for r in self.rooms.values_mut() {
-                r.company.tick(now).await;
+        let (id, opened, event) = match n.0 {
+            What::Floor(id, opened, event) => (id, opened, event),
+            What::News(n) => return self.news(n),
+            What::Tick => {
+                let now = Instant::now();
+                for r in self.rooms.values_mut() {
+                    r.company.tick(now).await;
+                }
+                return;
             }
-            return;
         };
         if let Event::Opened(started) = event {
             // 여는 사이에 문을 닫았으면 버림
@@ -532,6 +895,7 @@ impl Building {
             floors: floors.collect(),
             at: self.file.last.clone(),
             here,
+            tools: self.tools_view(),
         }
     }
 

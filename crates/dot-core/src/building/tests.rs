@@ -1,12 +1,13 @@
 use super::*;
+use crate::tools::{Fit, Setup, ToolId, ToolOrder};
 use crate::{
     company::{
         Presence,
-        tests::{FakeCore, hire, id, terminal},
+        tests::{FakeCore, hire, hire_with, id, terminal},
     },
     herdr::Status,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -50,6 +51,27 @@ impl Sessions for Arc<FakeSessions> {
     }
 }
 
+/// 도구 둘과 모델 서버가 있는 컴퓨터.
+struct FakePc;
+
+#[async_trait::async_trait]
+impl Probe for FakePc {
+    fn find(&self, program: &str) -> Option<PathBuf> {
+        Some(program.into())
+    }
+    async fn run(&self, _: &Path, args: &[&str]) -> Option<String> {
+        let said = match args[0] {
+            "auth" => r#"{"loggedIn": true}"#,
+            "login" => "Not logged in",
+            _ => "1.2.3",
+        };
+        Some(said.into())
+    }
+    async fn ask(&self, _: &str, _: Option<Value>) -> Result<(u16, String), String> {
+        Ok((200, "{}".into()))
+    }
+}
+
 struct Bench {
     dir: tempfile::TempDir,
     sessions: Arc<FakeSessions>,
@@ -63,7 +85,7 @@ impl Bench {
 
     async fn on(dir: tempfile::TempDir) -> Self {
         let sessions = Arc::new(FakeSessions::default());
-        let b = Building::open(dir.path().join("data"), sessions.clone())
+        let b = Building::open(dir.path().join("data"), sessions.clone(), FakePc)
             .await
             .unwrap();
         let mut b = Self { dir, sessions, b };
@@ -363,4 +385,134 @@ async fn floor_without_file_does_not_block_new_companies() {
     let mut b = b.restart().await;
     let folder = b.folder("밤나무");
     assert_eq!(b.try_move_in("밤나무", folder).await, Ok(()));
+}
+
+// ---------------------------------------------------------------- 도구실
+
+impl Bench {
+    async fn tool(&mut self, o: ToolOrder) -> Result<(), Refused> {
+        let r = self.b.order(BuildingOrder::Tool(o)).await;
+        self.run().await;
+        r
+    }
+
+    fn tools(&self) -> ToolsView {
+        self.b.view().tools
+    }
+}
+
+#[tokio::test]
+async fn tools_are_checked_when_the_building_opens() {
+    let b = Bench::new().await;
+    let t = b.tools();
+    assert!(!t.checking);
+    let login = |id| t.states.tools[&id].login;
+    assert_eq!(login(ToolId::Claude), Some(true));
+    assert_eq!(login(ToolId::Codex), Some(false));
+}
+
+#[tokio::test]
+async fn setup_is_kept_and_reaches_open_floors() {
+    let mut b = Bench::new().await;
+    let f = b.move_in("a").await;
+    let setup = Setup {
+        model: Some("opus".into()),
+        ..Setup::default()
+    };
+    b.tool(ToolOrder::Setup(ToolId::Claude, setup.clone()))
+        .await
+        .unwrap();
+    b.ssuk(&f, "idle").await;
+    let argv = b.core(&f).runs.lock().unwrap()[0].argv.clone();
+    assert!(argv.windows(2).any(|w| w == ["--model", "opus"]));
+    let b = b.restart().await;
+    assert_eq!(b.tools().tools.claude, setup);
+}
+
+#[tokio::test]
+async fn model_in_use_on_any_floor_cannot_be_removed() {
+    let mut b = Bench::new().await;
+    let f = b.move_in("a").await;
+    b.tool(ToolOrder::AddModel {
+        name: "집 서버".into(),
+        address: "http://localhost:1".into(),
+        model: "qwen".into(),
+    })
+    .await
+    .unwrap();
+    // 등록하면 바로 확인함
+    let m = b.tools().tools.models[0].clone();
+    assert_eq!(m.checked.unwrap().claude, Fit::Works);
+    let hired = hire_with("ssuk", ToolId::Claude, Some(&m.id));
+    b.on_floor(&f, hired).await.unwrap();
+    let user = b.tools().users.remove(0);
+    assert_eq!((user.floor, user.model), (1, Some(m.id.clone())));
+    // 문 닫은 층의 직원도 셈
+    b.b.order(BuildingOrder::CloseDoor(f)).await.unwrap();
+    b.run().await;
+    let gone = b.tool(ToolOrder::RemoveModel(m.id)).await;
+    assert_eq!(gone, Err(Refused::ToolInUse));
+    assert_eq!(b.tools().tools.models.len(), 1);
+}
+
+#[tokio::test]
+async fn own_tool_can_be_added_and_removed() {
+    let mut b = Bench::new().await;
+    let add = ToolOrder::AddOwn {
+        name: "내 도구".into(),
+        command: "mine --go".into(),
+    };
+    b.tool(add).await.unwrap();
+    let own = b.tools().tools.own[0].clone();
+    assert_eq!(own.command, "mine --go");
+    b.tool(ToolOrder::RemoveOwn(own.id)).await.unwrap();
+    assert!(b.tools().tools.own.is_empty());
+}
+
+#[tokio::test]
+async fn login_opens_a_terminal_without_any_company() {
+    let mut b = Bench::new().await;
+    let open = ToolOrder::Open {
+        tool: ToolId::Codex,
+        login: true,
+    };
+    b.tool(open).await.unwrap();
+    let t = b.tools().terminal.unwrap();
+    assert_eq!(
+        (t.tool, t.login, t.stage),
+        (ToolId::Codex, true, Stage::Open)
+    );
+    assert!(b.b.tool_screen(80, 24).is_some());
+    let (core, events) = {
+        let cores = b.sessions.cores.lock().unwrap();
+        let (core, tx) = &cores["dot-tools"];
+        (core.clone(), tx.clone())
+    };
+    assert_eq!(core.runs.lock().unwrap()[0].argv, ["codex", "login"]);
+    events
+        .send(CoreEvent::Finished {
+            address: "t1".into(),
+        })
+        .unwrap();
+    b.run().await;
+    assert_eq!(b.tools().terminal.unwrap().stage, Stage::Ended);
+    b.tool(ToolOrder::Close).await.unwrap();
+    assert_eq!(b.tools().terminal, None);
+    assert_eq!(*b.sessions.stopped.lock().unwrap(), ["dot-tools"]);
+}
+
+#[tokio::test]
+async fn unreadable_tools_file_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("data")).unwrap();
+    let path = dir.path().join("data/tools.json");
+    std::fs::write(&path, "{깨짐").unwrap();
+    let opened = Building::open(
+        dir.path().join("data"),
+        Arc::new(FakeSessions::default()),
+        FakePc,
+    )
+    .await;
+    assert!(matches!(opened, Err(StoreError::Broken { .. })));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{깨짐");
 }

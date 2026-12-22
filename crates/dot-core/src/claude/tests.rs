@@ -9,6 +9,8 @@ fn ssuk() -> Employee {
         id: EmployeeId::new("ssuk").unwrap(),
         name: "쑥".into(),
         role: "개발자".into(),
+        tool: Default::default(),
+        model: None,
         session: SESSION.parse().unwrap(),
         has_talked: false,
         hook_token: "열쇠아님-abc123".into(),
@@ -55,24 +57,28 @@ fn first_launch_and_resume() {
     ];
     assert_eq!(
         launch_argv(&e, &files),
-        [&["claude", "--session-id"][..], &rest].concat()
+        [&["--session-id"][..], &rest].concat()
     );
     e.has_talked = true;
-    assert_eq!(
-        launch_argv(&e, &files),
-        [&["claude", "--resume"][..], &rest].concat()
-    );
+    assert_eq!(launch_argv(&e, &files), [&["--resume"][..], &rest].concat());
 }
 
 #[test]
 fn role_file_has_company_notes() {
     let dir = tempfile::tempdir().unwrap();
-    let f = write_hook_files(dir.path(), "테스트를 먼저 쓸 것", &ssuk(), 4100).unwrap();
+    let f = write_hook_files(
+        dir.path(),
+        "테스트를 먼저 쓸 것",
+        &ssuk(),
+        4100,
+        &Default::default(),
+    )
+    .unwrap();
     let role = std::fs::read_to_string(&f.role).unwrap();
     for part in ["쑥", "개발자", "모두에게 알릴 것", "테스트를 먼저 쓸 것"] {
         assert!(role.contains(part), "{part}: {role}");
     }
-    let f = write_hook_files(dir.path(), "  \n", &ssuk(), 4100).unwrap();
+    let f = write_hook_files(dir.path(), "  \n", &ssuk(), 4100, &Default::default()).unwrap();
     let role = std::fs::read_to_string(&f.role).unwrap();
     assert!(!role.contains("모두에게 알릴 것"), "{role}");
 }
@@ -80,7 +86,7 @@ fn role_file_has_company_notes() {
 #[test]
 fn settings_point_to_this_employee() {
     let dir = tempfile::tempdir().unwrap();
-    let f = write_hook_files(dir.path(), "", &ssuk(), 4100).unwrap();
+    let f = write_hook_files(dir.path(), "", &ssuk(), 4100, &Default::default()).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(&f.settings).unwrap()).unwrap();
     let hooks = v["hooks"].as_object().unwrap();
     let mut names: Vec<_> = hooks.keys().map(String::as_str).collect();

@@ -198,11 +198,16 @@ fn button_with(ui: &mut Ui, text: &str, fill: Color32, sense: Sense) -> Response
 
 /// 색 바탕의 짧은 표시.
 pub fn badge(ui: &mut Ui, text: &str, fill: Color32) {
-    Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(2.0, INK))
-        .inner_margin(Margin::symmetric(6, 3))
-        .show(ui, |ui| ui.label(small(text).color(on(fill))));
+    let font = FontId::proportional(SMALL);
+    let galley = ui.painter().layout_no_wrap(text.into(), font, on(fill));
+    let size = (galley.size() + vec2(16.0, 10.0)).ceil();
+    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+    r.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, INK);
+    p.rect_filled(rect.shrink(2.0), 0.0, fill);
+    let at = rect.center() - galley.size() / 2.0;
+    p.galley(at.round(), galley, on(fill));
 }
 
 /// 바탕 위에서 읽히는 글자색.

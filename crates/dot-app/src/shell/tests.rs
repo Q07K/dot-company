@@ -1,8 +1,11 @@
 use super::*;
 use crate::chat_view::tests::desk;
 use dot_core::{
-    building::{Floor, FloorView},
+    building::{Floor, FloorView, Stage, ToolTerminal, ToolsView, User},
     company::CoreState,
+    tools::{
+        Fit, LocalModel, ModelState, OwnTool, Setup, States, ToolId, ToolOrder, ToolState, Tools,
+    },
 };
 use eframe::egui::{Event, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -46,6 +49,7 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
                 meetings: vec![],
             },
         )),
+        tools: Default::default(),
     }
 }
 
@@ -55,6 +59,7 @@ pub(super) fn empty_views() -> Vec<(&'static str, BuildingView)> {
         floors: vec![],
         at: None,
         here: None,
+        tools: Default::default(),
     };
     let mut nobody = building(1, desk(&[]));
     nobody.here.as_mut().unwrap().1.desks.clear();
@@ -105,7 +110,7 @@ fn empty_screens_have_a_background() {
 pub(super) struct S {
     pub(super) shell: Shell,
     pub(super) view: BuildingView,
-    done: Vec<BuildingOrder>,
+    pub(super) done: Vec<BuildingOrder>,
 }
 
 pub(super) fn show(view: BuildingView) -> Harness<'static, S> {
@@ -195,6 +200,8 @@ fn hire_picks_a_free_id_and_opens_the_chat() {
         id: id.clone(),
         name: "팥".into(),
         role: "개발자".into(),
+        tool: ToolId::Claude,
+        model: None,
     };
     let on = |o| BuildingOrder::On(floor(1), o);
     assert_eq!(h.state().done, [on(hire), on(Order::ClockIn(id.clone()))]);
@@ -506,6 +513,21 @@ fn shots() {
             .save(dir.join(format!("{name}.png")))
             .unwrap();
     }
+    for (name, mut h) in tool_rooms() {
+        for size in [[1280.0, 800.0], [800.0, 600.0]] {
+            h.set_size(size.into());
+            h.run_steps(4);
+            let file = format!("{name}-{}.png", size[0]);
+            h.render().unwrap().save(dir.join(file)).unwrap();
+        }
+    }
+    let mut h = hire_dialog();
+    h.get_by_label("Codex").click();
+    h.run_steps(3);
+    h.render()
+        .unwrap()
+        .save(dir.join("hire-tools.png"))
+        .unwrap();
     for hire in [true, false] {
         let mut h = show(building(1, desk(&[])));
         if hire {
@@ -671,4 +693,276 @@ fn writer_brings_the_report_to_my_desk() {
         (at(3), at(5)),
         (crate::art::Place::Meet(0), crate::art::Place::Meet(1))
     );
+}
+
+// ---------------------------------------------------------------- 도구실
+
+/// Claude Code는 되고 Codex는 로그인이 필요한 컴퓨터.
+pub(super) fn with_tools(mut view: BuildingView) -> BuildingView {
+    let works = ModelState {
+        names: Ok(vec!["qwen3-coder".into()]),
+        claude: Fit::Works,
+        codex: Fit::NoDoor,
+    };
+    let mut good = LocalModel::new("집 서버", "http://localhost:18702", "qwen3-coder").unwrap();
+    good.checked = Some(works);
+    let mut weak = LocalModel::new("작은 모델", "http://localhost:11434", "gemma3:4b").unwrap();
+    weak.checked = Some(ModelState {
+        names: Ok(vec!["gemma3:4b".into()]),
+        claude: Fit::NoTools,
+        codex: Fit::NoTools,
+    });
+    let own = OwnTool::new("내 도구", "my-tool --chat");
+    let state = |program: Option<&str>, version: Option<&str>, login| ToolState {
+        program: program.map(Into::into),
+        version: version.map(Into::into),
+        login,
+    };
+    let states = States {
+        tools: [
+            (
+                ToolId::Claude,
+                state(Some(r"C:\tools\claude.exe"), Some("2.1.318"), Some(true)),
+            ),
+            (
+                ToolId::Codex,
+                state(Some(r"C:\tools\codex.cmd"), Some("0.170.0"), Some(false)),
+            ),
+            (ToolId::Own(own.id.clone()), state(None, None, None)),
+        ]
+        .into(),
+        herdr: Some("0.1.23".into()),
+        git: Some("2.51.0".into()),
+    };
+    let user = |name: &str, tool, look, presence| User {
+        tool,
+        model: None,
+        floor: 1,
+        look,
+        name: name.into(),
+        role: "개발자".into(),
+        presence,
+    };
+    let busy = Presence::Working { doing: None };
+    view.tools = ToolsView {
+        users: vec![
+            user("민트", ToolId::Claude, 0, Presence::Done),
+            user("팥", ToolId::Claude, 1, Presence::Waiting),
+            user("메밀", ToolId::Codex, 2, busy),
+        ],
+        tools: Tools {
+            own: vec![own],
+            models: vec![good, weak],
+            ..Tools::default()
+        }
+        .into(),
+        states: states.into(),
+        ..ToolsView::default()
+    };
+    view
+}
+
+fn tool_room() -> Harness<'static, S> {
+    let mut h = show(with_tools(busy_company()));
+    h.get_by_label("도구실").click();
+    h.run_steps(3);
+    h
+}
+
+pub(super) fn tool_rooms() -> Vec<(&'static str, Harness<'static, S>)> {
+    let click = |names: &[&str]| {
+        let mut h = tool_room();
+        for n in names {
+            h.get_by_label(n).click();
+            h.run_steps(3);
+        }
+        h
+    };
+    let mut login = click(&["Codex · 로그인 필요"]);
+    login.state_mut().view.tools.terminal = Some(ToolTerminal {
+        number: 1,
+        tool: ToolId::Codex,
+        login: true,
+        stage: Stage::Open,
+    });
+    login.run_steps(3);
+    vec![
+        ("tool-claude", tool_room()),
+        ("tool-codex", click(&["Codex · 로그인 필요"])),
+        ("tool-own", click(&["내 도구 · 없음"])),
+        ("tool-new", click(&["다른 도구 연결"])),
+        ("tool-model", click(&["집 서버 · 됨"])),
+        ("tool-weak", click(&["작은 모델 · 쓸 수 없음"])),
+        ("tool-new-model", click(&["내 모델 등록"])),
+        ("tool-login", login),
+    ]
+}
+
+fn tool_orders(h: &Harness<'static, S>) -> Vec<ToolOrder> {
+    let all = h.state().done.iter();
+    all.map(|o| match o {
+        BuildingOrder::Tool(t) => t.clone(),
+        o => panic!("{o:?}"),
+    })
+    .collect()
+}
+
+fn write(h: &mut Harness<'static, S>, name: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, name).focus();
+    h.run_steps(2);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+#[test]
+fn tool_room_opens_without_any_company() {
+    let mut h = show(with_tools(empty_views().remove(0).1));
+    h.get_by_label("도구실").click();
+    h.run_steps(3);
+    h.get_by_label("연결한 도구");
+    h.get_by_label("사무실").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("연결한 도구").is_none());
+}
+
+#[test]
+fn login_is_asked_from_the_tool_that_needs_it() {
+    let mut h = tool_room();
+    assert!(h.query_by_label("로그인하기").is_none());
+    h.get_by_label("Codex · 로그인 필요").click();
+    h.run_steps(3);
+    h.get_by_label("로그인하기").click();
+    h.run_steps(2);
+    let open = ToolOrder::Open {
+        tool: ToolId::Codex,
+        login: true,
+    };
+    assert_eq!(tool_orders(&h), [open]);
+}
+
+#[test]
+fn tool_setup_can_be_changed() {
+    let mut h = tool_room();
+    h.get_by_label("매번 묻기").click();
+    h.run_steps(2);
+    write(&mut h, "모델 이름", "opus");
+    h.get_by_label("저장").click();
+    h.run_steps(2);
+    let always = Setup {
+        ask_always: true,
+        ..Setup::default()
+    };
+    let model = Setup {
+        model: Some("opus".into()),
+        ..Setup::default()
+    };
+    let set = |s| ToolOrder::Setup(ToolId::Claude, s);
+    assert_eq!(tool_orders(&h), [set(always), set(model)]);
+}
+
+#[test]
+fn model_can_be_registered() {
+    let mut h = tool_room();
+    h.get_by_label("내 모델 등록").click();
+    h.run_steps(3);
+    write(&mut h, "이름", "새 서버");
+    write(&mut h, "주소", "http://localhost:8000/v1");
+    write(&mut h, "모델 이름", "glm");
+    h.get_by_label("등록하고 확인").click();
+    h.run_steps(2);
+    let add = ToolOrder::AddModel {
+        name: "새 서버".into(),
+        address: "http://localhost:8000/v1".into(),
+        model: "glm".into(),
+    };
+    assert_eq!(tool_orders(&h), [add]);
+    // 거절되면 쓰던 것이 남아 있어야 함
+    h.get_by_label("등록하고 확인");
+    let mut view = h.state().view.clone();
+    let mut tools = (*view.tools.tools).clone();
+    let m = LocalModel::new("새 서버", "http://localhost:8000", "glm").unwrap();
+    tools.models.push(m);
+    view.tools.tools = tools.into();
+    h.state_mut().view = view;
+    h.run_steps(3);
+    assert!(h.query_by_label("등록하고 확인").is_none());
+    h.get_by_label("glm · http://localhost:8000");
+}
+
+fn hire_dialog() -> Harness<'static, S> {
+    let mut h = show(with_tools(busy_company()));
+    h.get_by_label("새 직원 채용").click();
+    h.run_steps(3);
+    h
+}
+
+fn hired(h: &Harness<'static, S>) -> (ToolId, Option<String>) {
+    match &h.state().done[0] {
+        BuildingOrder::On(_, Order::Hire { tool, model, .. }) => (tool.clone(), model.clone()),
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn hire_with_my_own_model() {
+    let mut h = hire_dialog();
+    h.get_by_label("집 서버").click();
+    h.run_steps(2);
+    h.get_by_label("채용하고 출근").click();
+    h.run_steps(2);
+    let id = h.state().view.tools.tools.models[0].id.clone();
+    assert_eq!(hired(&h), (ToolId::Claude, Some(id)));
+}
+
+#[test]
+fn tool_that_needs_login_cannot_be_hired_with() {
+    let mut h = hire_dialog();
+    h.get_by_label("Codex").click();
+    h.run_steps(2);
+    h.get_by_label_contains("로그인이 필요해요");
+    h.get_by_label("채용하고 출근").click();
+    h.run_steps(2);
+    assert_eq!(h.state().done, []);
+    h.get_by_label("도구실에서 보기").click();
+    h.run_steps(3);
+    h.get_by_label("로그인하기");
+}
+
+#[test]
+fn model_that_does_not_fit_the_tool_is_let_go() {
+    let mut h = hire_dialog();
+    h.get_by_label("집 서버").click();
+    h.run_steps(2);
+    // 이 서버는 Codex와 말할 줄 모름
+    h.get_by_label("Codex").click();
+    h.run_steps(2);
+    h.get_by_label("Claude Code").click();
+    h.run_steps(2);
+    h.get_by_label("채용하고 출근").click();
+    h.run_steps(2);
+    assert_eq!(hired(&h), (ToolId::Claude, None));
+}
+
+#[test]
+fn employee_of_an_unanswering_tool_cannot_be_called_to_a_meeting() {
+    let mut view = busy_company();
+    let desks = &mut view.here.as_mut().unwrap().1.desks;
+    desks[3].employee.tool = ToolId::Own("mine".into());
+    let mut h = show(view);
+    h.get_by_label("회의실").click();
+    h.run_steps(3);
+    h.get_by_label("회의에 못 불러요");
+}
+
+#[test]
+fn other_tools_can_be_seen_while_a_terminal_is_open() {
+    let mut h = tool_rooms().pop().unwrap().1;
+    h.get_by_label("닫기");
+    h.get_by_label("Claude Code · 됨").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("닫기").is_none());
+    h.get_by_label("연결 확인");
+    h.get_by_label("Codex · 로그인 필요").click();
+    h.run_steps(3);
+    h.get_by_label("닫기");
 }

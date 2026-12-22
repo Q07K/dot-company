@@ -1,9 +1,10 @@
 //! 건물을 화면과 다른 스레드에서 돌림. 화면은 마지막 모습만 받아 그림.
 
-use crate::shell::Who;
+use crate::shell::Screen;
 use dot_core::{
     building::{Building, BuildingOrder, BuildingView, HerdrSessions},
-    herdr::Attached,
+    herdr::{Attached, HerdrError},
+    tools::ThisPc,
 };
 use eframe::egui::Context;
 use std::{
@@ -20,7 +21,7 @@ pub type Attaching = Result<Attached, String>;
 pub enum ToWorker {
     Order(BuildingOrder),
     Attach {
-        who: Who,
+        screen: Screen,
         cols: u16,
         rows: u16,
         answer: oneshot::Sender<Attaching>,
@@ -105,7 +106,7 @@ async fn work(
     let dir = dir.ok_or("파일을 둘 폴더를 찾지 못했어요")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let _lock = only_one(&dir)?;
-    let opened = Building::open(dir, HerdrSessions).await;
+    let opened = Building::open(dir, HerdrSessions, ThisPc).await;
     let mut building = opened.map_err(|e| e.to_string())?;
     loop {
         board.show(building.view());
@@ -119,8 +120,18 @@ async fn work(
                         board.write(|s| s.refused = Some(why.to_string()));
                     }
                 }
-                Some(ToWorker::Attach { who, cols, rows, answer }) => {
-                    attach(&building, who, (cols, rows), answer, board.ctx.clone());
+                Some(ToWorker::Attach { screen, cols, rows, answer }) => {
+                    let ctx = board.ctx.clone();
+                    match screen {
+                        // 그사이 층을 옮겼으면 다른 회사의 같은 아이디에 붙지 않게 함
+                        Screen::Desk((floor, id)) if building.at() == Some(&floor) => {
+                            attach(building.screen(&id, cols, rows), answer, ctx);
+                        }
+                        Screen::Desk(_) => {}
+                        Screen::ToolRoom(_) => {
+                            attach(building.tool_screen(cols, rows), answer, ctx);
+                        }
+                    }
                 }
             },
         }
@@ -140,17 +151,11 @@ fn only_one(dir: &Path) -> Result<std::fs::File, String> {
 }
 
 fn attach(
-    building: &Building,
-    (floor, id): Who,
-    (cols, rows): (u16, u16),
+    joining: Option<impl Future<Output = Result<Attached, HerdrError>> + Send + 'static>,
     answer: oneshot::Sender<Attaching>,
     ctx: Context,
 ) {
-    // 그사이 층을 옮겼으면 다른 회사의 같은 아이디에 붙지 않게 함
-    if building.at() != Some(&floor) {
-        return;
-    }
-    let Some(joining) = building.screen(&id, cols, rows) else {
+    let Some(joining) = joining else {
         return;
     };
     tokio::spawn(async move {
