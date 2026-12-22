@@ -331,6 +331,11 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
     ui.horizontal(|ui| {
         const SEND: f32 = 76.0;
         let wide = ui.available_width() - SEND;
+        let font = TextStyle::Body.resolve(ui.style());
+        let text = ui
+            .painter()
+            .layout(talk.draft.clone(), font, INK, wide - 20.0);
+        let tall = (text.size().y + 18.0).min(140.0);
         let hint = format!("{}에게 말하기", desk.employee.name);
         let edge = Frame::new().fill(CARD).stroke(theme::line());
         edge.show(ui, |ui| {
@@ -341,8 +346,8 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
             v.widgets.hovered.bg_stroke = Stroke::NONE;
             v.selection.stroke.width = 0.0;
             let scroll = ScrollArea::vertical()
-                .max_height(140.0)
-                .min_scrolled_height(0.0);
+                .max_height(tall)
+                .min_scrolled_height(tall);
             scroll.show(ui, |ui| {
                 ui.add(
                     TextEdit::multiline(&mut talk.draft)

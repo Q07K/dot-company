@@ -253,3 +253,23 @@ fn talk_is_shown() {
     h.get_by_label("하나 더");
     h.get_by_label("닫기");
 }
+
+#[test]
+fn input_box_grows_with_the_text() {
+    let mut h = show(desk(&[]));
+    h.run_steps(5);
+    // 보이는 칸은 입력 칸의 다음 줄과 겹치지 않는 높이임
+    let room = |h: &H| {
+        let send = h
+            .get_by_label("Enter 보내기 · Shift+Enter 줄바꿈")
+            .rect()
+            .top();
+        send - h.get_by_role(Role::MultilineTextInput).rect().top()
+    };
+    let one = room(&h);
+    assert!((38.0..60.0).contains(&one), "{one}");
+    type_in(&mut h, "하나\n둘\n셋\n넷");
+    h.run_steps(5);
+    let four = room(&h);
+    assert!(four > one + 45.0, "{one} {four}");
+}
