@@ -43,7 +43,8 @@ const ANSWERED: Duration = Duration::from_secs(2);
 const COLS: u16 = 120;
 const ROWS: u16 = 40;
 
-const PASSED: &str = "직원이 그 사이에 다른 일을 해서 전하지 않았어요. 보고를 다시 보고 보내 주세요";
+const PASSED: &str =
+    "직원이 그 사이에 다른 일을 해서 전하지 않았어요. 보고를 다시 보고 보내 주세요";
 const ENDED: &str = "직원이 말을 받기 전에 퇴근했어요";
 const UNHEARD_NOTICE: &str = "Codex의 답을 채팅으로 받지 못했어요. 도구 화면에서 답을 볼 수 있어요. 채팅으로 받으려면 다시 출근시키고, Codex가 훅(hooks)을 물으면 확인한 뒤 신뢰해 주세요";
 /// Codex가 대화의 제목을 지으려고 스스로 하는 말.

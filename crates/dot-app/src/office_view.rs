@@ -34,6 +34,8 @@ pub fn waits(d: &Desk) -> Option<Wait> {
 pub fn last_words(d: &Desk) -> Option<&str> {
     d.chat.items.iter().rev().find_map(|i| match i {
         Item::Said { text, .. } => text.lines().find(|l| !l.trim().is_empty()),
+        Item::Report { report, .. } if !report.title.is_empty() => Some(&report.title),
+        Item::Report { .. } => Some("보고서를 가져왔어요"),
         _ => None,
     })
 }
@@ -54,7 +56,7 @@ pub fn places(desks: &[Desk], meeting: Option<&Meeting>) -> Vec<Person> {
         let resting = resting && !brings;
         let rest = if resting { rests.next() } else { None };
         // 내 자리 앞에는 한 사람씩 옴
-        let reports = wait == Some(Wait::Done) && !std::mem::replace(&mut report, true);
+        let reports = d.report().is_some() && !std::mem::replace(&mut report, true);
         Person {
             look: d.employee.look(),
             desk: n,
@@ -372,6 +374,7 @@ fn people(
             Some(Wait::Approval) => ("결재 부탁드려요!", true),
             Some(Wait::Question) => ("여쭤볼 게 있어요", true),
             Some(Wait::Trouble) => ("문제가 생겼어요", true),
+            Some(Wait::Done) if d.report().is_some() => ("보고드릴게요", false),
             Some(Wait::Done) => ("다 했어요", false),
             None if person.is_some_and(|p| p.talks) => ("말하는 중", false),
             None if meeting.is_some_and(|m| brings_report(m, d)) => ("회의 보고서예요", false),
@@ -463,7 +466,13 @@ pub fn reason(d: &Desk, w: Wait) -> (&'static str, String) {
             )
         }
         Wait::Question => ("질문", "도구가 묻는 것이 있어요".into()),
-        Wait::Done => ("다 했어요", last_words(d).unwrap_or("일을 끝냈어요").into()),
+        Wait::Done => {
+            let kind = match d.report() {
+                Some(_) => "업무 보고",
+                None => "보고서 없음",
+            };
+            (kind, last_words(d).unwrap_or("일을 끝냈어요").into())
+        }
         Wait::Trouble => ("문제 있음", "일이 멈췄어요. 채팅을 봐 주세요".into()),
     }
 }

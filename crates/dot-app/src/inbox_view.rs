@@ -4,6 +4,7 @@ use crate::{
     approval_card,
     art::{self, VISITOR},
     office_view::last_words,
+    report_view::{self, Act, Draft, Slip},
     theme::{self, CARD, GREEN, INK, MUTED, RED, SHADE, WOOD, small},
 };
 use dot_core::{
@@ -30,6 +31,8 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     Ask(AskId),
+    /// 직원이 몇 번째로 마친 일의 보고인지.
+    Report(EmployeeId, u64),
     Staff(EmployeeId, Wait),
     Meeting(u32),
 }
@@ -74,6 +77,9 @@ pub fn papers(view: &View) -> Vec<Paper<'_>> {
 
 /// 직원이 지금 내미는 서류.
 pub fn key(d: &Desk, wait: Wait) -> Key {
+    if wait == Wait::Done {
+        return Key::Report(d.employee.id.clone(), d.chat.turns());
+    }
     let ask = d.chat.open_ask().filter(|_| wait == Wait::Approval);
     ask.map_or_else(|| Key::Staff(d.employee.id.clone(), wait), Key::Ask)
 }
@@ -94,6 +100,8 @@ pub struct Inbox {
     later: Vec<Key>,
     /// 거절하면서 할 말. 칸을 연 결재만 있음.
     words: HashMap<AskId, String>,
+    /// 보고서마다 적던 말.
+    drafts: HashMap<(EmployeeId, u64), Draft>,
     /// 지금 서류가 앞에 온 때와 마지막으로 그린 때.
     shown: Option<(Key, f64, u64)>,
     face: Option<(Arc<Theme>, usize, TextureHandle)>,
@@ -109,6 +117,8 @@ impl Inbox {
         let here = |k: &Key| papers.iter().any(|p| p.key == *k);
         self.later.retain(here);
         self.words.retain(|id, _| here(&Key::Ask(*id)));
+        self.drafts
+            .retain(|(id, turn), _| here(&Key::Report(id.clone(), *turn)));
         self.front = self.front.take().filter(here);
         let place = |p: &Paper| self.later.iter().position(|k| *k == p.key);
         papers.sort_by_key(|p| (self.front.as_ref() != Some(&p.key), place(p)));
@@ -128,6 +138,11 @@ impl Inbox {
 
     fn unsettle(&mut self) {
         self.shown = None;
+    }
+
+    fn draft(&mut self, d: &Desk, turn: u64) -> &mut Draft {
+        let key = (d.employee.id.clone(), turn);
+        self.drafts.entry(key).or_default()
     }
 }
 
@@ -163,9 +178,26 @@ pub fn inbox(ui: &mut Ui, view: &View, tools: &Tools, state: &mut Inbox) -> Inbo
     let ready = state.settled(ui, &front.key);
     visitor(ui, &place, front, view, state);
     let mut action = InboxAction::None;
+    let report = report_of(front).map(|(d, turn)| {
+        let slip = Slip {
+            desk: d,
+            tool: tools.name(&d.employee.tool),
+            ago: ago(front.since),
+            count: papers.len(),
+            ready,
+        };
+        (slip, turn)
+    });
     ui.scope_builder(UiBuilder::new().max_rect(place.paper), |ui| {
-        theme::sheet(ui, |ui| {
-            sheet(ui, front, papers.len(), tools, state, &mut action);
+        theme::sheet(ui, |ui| match &report {
+            Some((slip, turn)) => {
+                // 다른 서류의 되돌리기 기록과 섞이지 않게 함
+                ui.push_id(id_of(&front.key), |ui| {
+                    let act = report_view::sheet(ui, slip, state.draft(slip.desk, *turn));
+                    take(ui, slip.desk, *turn, act, state, &mut action);
+                });
+            }
+            None => sheet(ui, front, papers.len(), tools, state, &mut action),
         });
     });
     // 누르는 동안 서류가 바뀌면 다른 서류의 단추로 치지 않음
@@ -174,11 +206,37 @@ pub fn inbox(ui: &mut Ui, view: &View, tools: &Tools, state: &mut Inbox) -> Inbo
             all: place.buttons,
             ready,
         };
+        if let Some((slip, turn)) = &report {
+            let act = report_view::buttons(ui, row.left(), slip, state.draft(slip.desk, *turn));
+            take(ui, slip.desk, *turn, act, state, &mut action);
+        }
         buttons(ui, row, front, papers.len() > 1, state, &mut action);
     });
     // "몇 분 전"이 멈춰 있지 않게 함
     ui.ctx().request_repaint_after(Duration::from_secs(20));
     action
+}
+
+/// 보고 서류면 그 직원과 몇 번째 보고인지.
+fn report_of<'a>(paper: &Paper<'a>) -> Option<(&'a Desk, u64)> {
+    match (&paper.key, paper.about) {
+        (Key::Report(_, turn), About::Staff(_, d, _)) => Some((d, *turn)),
+        _ => None,
+    }
+}
+
+fn take(ui: &Ui, d: &Desk, turn: u64, act: Act, state: &mut Inbox, action: &mut InboxAction) {
+    let from = d.employee.id.clone();
+    match act {
+        Act::None => {}
+        Act::Visit => *action = InboxAction::Visit(from),
+        Act::Take(reply) => {
+            // 받았다는 것이 앱에 닿기 전에 한 번 더 눌리지 않게 함
+            state.unsettle();
+            report_view::just_taken(ui);
+            *action = InboxAction::Order(Order::TakeReport { from, turn, reply });
+        }
+    }
 }
 
 fn id_of(key: &Key) -> String {
@@ -225,6 +283,7 @@ fn visitor(ui: &mut Ui, place: &Places, paper: &Paper, view: &View, state: &mut 
             let text = match w {
                 Wait::Approval => last_words(d).unwrap_or("결재 부탁드려요!"),
                 Wait::Question => "여쭤볼 게 있어요",
+                Wait::Done if asks_me(d) => "맡기신 일을 끝냈어요. 하나만 정해 주세요",
                 Wait::Done => "맡기신 일을 끝냈어요",
                 Wait::Trouble => "문제가 생겼어요",
             };
@@ -298,6 +357,10 @@ fn visitor(ui: &mut Ui, place: &Places, paper: &Paper, view: &View, state: &mut 
     r.widget_info(|| WidgetInfo::labeled(Role::Image, true, &label));
 }
 
+fn asks_me(d: &Desk) -> bool {
+    d.report().is_some_and(|(r, _)| r.question.is_some())
+}
+
 fn ago(since: Option<Instant>) -> String {
     let seconds = since.map_or(0, |s| s.elapsed().as_secs());
     match seconds / 60 {
@@ -330,8 +393,7 @@ fn sheet(
                 (Wait::Approval, Some(ask)) => approval_card::title(ask),
                 (Wait::Approval, None) => "허락을 기다려요".into(),
                 (Wait::Question, _) => "도구가 묻는 것이 있어요".into(),
-                (Wait::Done, _) => "일을 끝냈어요".into(),
-                (Wait::Trouble, _) => "일이 멈췄어요".into(),
+                _ => "일이 멈췄어요".into(),
             };
             let tool = tools.name(&d.employee.tool);
             (title, format!("{tool} · {}", ago(paper.since)))
@@ -403,21 +465,12 @@ fn body(ui: &mut Ui, paper: &Paper) {
         Wait::Question => {
             "버튼으로 답할 수 없는 질문이에요. 채팅 아래의 도구 화면에서 답해 주세요".into()
         }
-        Wait::Done => words(d).unwrap_or("일을 끝냈어요").to_string(),
-        Wait::Trouble => match &d.failed {
+        _ => match &d.failed {
             Some(why) => why.clone(),
             None => "채팅에서 마지막 말을 봐 주세요".into(),
         },
     };
     page(ui, &text);
-}
-
-/// 직원의 마지막 말 전부.
-fn words(d: &Desk) -> Option<&str> {
-    d.chat.items.iter().rev().find_map(|i| match i {
-        Item::Said { text, .. } if !text.trim().is_empty() => Some(text.trim()),
-        _ => None,
-    })
 }
 
 fn fact(ui: &mut Ui, name: &str, text: &str) {
@@ -501,6 +554,16 @@ struct Row {
     ready: bool,
 }
 
+const BETWEEN: f32 = 12.0;
+
+impl Row {
+    /// "나중에"를 뺀 자리.
+    fn left(&self) -> Rect {
+        let right = self.all.right() - LATER - BETWEEN;
+        self.all.with_max_x(right)
+    }
+}
+
 fn buttons(
     ui: &mut Ui,
     row: Row,
@@ -509,9 +572,7 @@ fn buttons(
     state: &mut Inbox,
     action: &mut InboxAction,
 ) {
-    const BETWEEN: f32 = 12.0;
-    let r = row.all;
-    let left = Rect::from_min_max(r.min, pos2(r.right() - LATER - BETWEEN, r.bottom()));
+    let (r, left) = (row.all, row.left());
     let later = Rect::from_min_max(pos2(r.right() - LATER, r.top()), r.max);
     let press = |ui: &mut Ui, rect: Rect, text: &str, fill| {
         theme::large_button(ui, whole(rect), text, fill).clicked() && row.ready
@@ -551,19 +612,15 @@ fn buttons(
                 });
             }
         }
+        // `report_view`가 그림
+        (Key::Report(..), _) => {}
         (_, About::Staff(_, d, wait)) => {
-            let id = d.employee.id.clone();
-            let (text, go, fill) = match wait {
-                Wait::Done => (
-                    "보고 받기",
-                    InboxAction::Order(Order::TakeReport(id)),
-                    GREEN,
-                ),
-                Wait::Question => ("답하러 가기", InboxAction::Visit(id), GREEN),
-                _ => ("살펴보기", InboxAction::Visit(id), GREEN),
+            let text = match wait {
+                Wait::Question => "답하러 가기",
+                _ => "살펴보기",
             };
-            if press(ui, left, text, fill) {
-                *action = go;
+            if press(ui, left, text, GREEN) {
+                *action = InboxAction::Visit(d.employee.id.clone());
             }
         }
         (_, About::Meeting(m)) => {

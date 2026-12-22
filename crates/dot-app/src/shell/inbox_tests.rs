@@ -246,9 +246,13 @@ fn report_is_taken_or_read_in_the_chat() {
     let mut h = inbox(view);
     h.get_by_label("결제 재시도 분리를 끝냈어요");
     assert!(h.query_by_label("허용").is_none());
-    click(&mut h, "보고 받기");
-    let order = BuildingOrder::On(floor(1), Order::TakeReport(staff(0)));
-    assert_eq!(h.state().done, [order]);
+    click(&mut h, "승인");
+    let order = Order::TakeReport {
+        from: staff(0),
+        turn: 1,
+        reply: None,
+    };
+    assert_eq!(h.state().done, [BuildingOrder::On(floor(1), order)]);
     click(&mut h, "채팅 열기");
     h.run_steps(2);
     assert_eq!(h.state().shell.place, Place::Office);

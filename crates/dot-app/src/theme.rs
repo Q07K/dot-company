@@ -217,20 +217,29 @@ pub fn background(ui: &Ui) {
 
 /// `fill`이 짙으면 밝은 글자를 씀.
 pub fn button(ui: &mut Ui, text: &str, fill: Tint) -> Response {
-    button_with(ui, text, fill, Sense::click())
+    button_with(ui, text, fill, Sense::click(), f32::INFINITY)
 }
 
 /// 마우스로만 누를 수 있음. 키보드로 옮겨 가거나 눌리지 않음.
 pub fn mouse_button(ui: &mut Ui, text: &str, fill: Tint) -> Response {
-    button_with(ui, text, fill, Sense::CLICK)
+    button_with(ui, text, fill, Sense::CLICK, f32::INFINITY)
 }
 
-fn button_with(ui: &mut Ui, text: &str, fill: Tint, sense: Sense) -> Response {
+/// 고를 것 하나. 마우스로만 누를 수 있고, 글이 길면 `wide` 안에서 줄을 바꿈.
+pub fn choice(ui: &mut Ui, text: &str, fill: Tint, wide: f32) -> Response {
+    button_with(ui, text, fill, Sense::CLICK, wide)
+}
+
+fn button_with(ui: &mut Ui, text: &str, fill: Tint, sense: Sense, wide: f32) -> Response {
     let color = on(fill);
     // egui의 단추는 상태마다 크기가 달라져 옆과 아래를 밀어냄. 크기는 글로만 정함
     let font = FontId::proportional(SMALL);
-    let galley = ui.painter().layout_no_wrap(text.into(), font, color);
-    let size = galley.size() + ui.spacing().button_padding * 2.0;
+    let edge = ui.spacing().button_padding * 2.0;
+    // 올림해도 `wide`를 넘지 않게 함
+    let galley = ui
+        .painter()
+        .layout(text.into(), font, color, wide - edge.x - 1.0);
+    let size = galley.size() + edge;
     let (_, r) = ui.allocate_exact_size(size.ceil(), sense);
     face(ui, &r, galley, text, fill);
     r
