@@ -9,7 +9,7 @@ use dot_core::{
     company::{Desk, Presence, ScreenWish, Why},
 };
 use eframe::egui::{
-    Align2, Color32, FontId, Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind,
+    Align2, Color32, CursorIcon, FontId, Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2,
     scroll_area::{ScrollBarVisibility, ScrollSource},
     vec2,
@@ -96,8 +96,9 @@ pub struct Office {
     shown: Option<usize>,
     /// 지난번에 그린 자리. 알림을 이 위에 띄움.
     pub area: Option<Rect>,
-    /// 채팅을 열기 전에 보던 자리.
+    /// 채팅을 열기 전에 보던 자리. 채팅 중에 사람이 옮기면 돌아가지 않음.
     before: Vec2,
+    moved: bool,
 }
 
 /// 사무실에서 누른 것.
@@ -108,10 +109,11 @@ pub enum Click {
 }
 
 impl Office {
-    /// 남은 자리를 모두 씀.
+    /// 남은 자리를 모두 씀. `whole`은 오른쪽 칸에 가린 데까지의 너비. 가린 곳은 끌어서 봄.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
+        whole: f32,
         desks: &[Desk],
         chosen: Option<usize>,
         sign: Sign,
@@ -119,7 +121,7 @@ impl Office {
         self.area = Some(ui.available_rect_before_wrap());
         let find = chosen != self.shown;
         self.shown = chosen;
-        let area = ui.available_size() / SCALE;
+        let area = vec2(whole, ui.available_height()) / SCALE;
         let (wide, tall) = (area.x.ceil() as i32, area.y.ceil() as i32);
         let cut = (art::PLAN.1 - tall).clamp(0, CUT);
         let scene = Scene {
@@ -144,8 +146,10 @@ impl Office {
             .id_salt("office")
             .auto_shrink(false)
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+            .on_hover_cursor(CursorIcon::Grab)
+            .on_drag_cursor(CursorIcon::Grabbing)
             .scroll_source(ScrollSource::ALL);
-        let scroll = if find && chosen.is_none() {
+        let scroll = if find && chosen.is_none() && !self.moved {
             scroll.scroll_offset(self.before)
         } else {
             scroll
@@ -187,8 +191,18 @@ impl Office {
             }
             clicked
         });
+        let moved = ui.input(|i| {
+            let here = i
+                .pointer
+                .latest_pos()
+                .is_some_and(|p| out.inner_rect.contains(p));
+            here && (i.pointer.is_decidedly_dragging() || i.smooth_scroll_delta() != Vec2::ZERO)
+        });
         if chosen.is_none() {
             self.before = out.state.clamped_offset();
+            self.moved = false;
+        } else {
+            self.moved |= moved;
         }
         out.inner
     }
@@ -239,8 +253,7 @@ fn empty_desk(ui: &mut Ui, map: Map, staff: usize) -> bool {
             "여기 앉힐 직원 채용",
             CARD,
         );
-        ui.ctx()
-            .set_cursor_icon(eframe::egui::CursorIcon::PointingHand);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     r.clicked()
 }
@@ -288,8 +301,7 @@ fn people(
             ui.scroll_to_rect(spot.expand2(vec2(40.0, 60.0)), None);
         }
         if r.hovered() {
-            ui.ctx()
-                .set_cursor_icon(eframe::egui::CursorIcon::PointingHand);
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let color = if place.is_some() { CARD } else { MIST };
         let under = pos2(spot.center().x, spot.bottom() + 3.0);

@@ -555,6 +555,50 @@ async fn sent_text_is_pending_until_the_tool_takes_it() {
 }
 
 #[tokio::test]
+async fn announcement_reaches_everyone_at_work() {
+    let mut b = Bench::with_ssuk().await;
+    b.c.order(hire("pat")).await.unwrap();
+    let announce = |later| Order::Announce {
+        text: "/clear 오늘은 커밋하지 마세요".into(),
+        later,
+    };
+    b.c.order(announce(false)).await.unwrap();
+    b.settle().await;
+    // 명령으로 읽히지 않게 앞에 말을 붙임
+    let text = "[전체 공지] /clear 오늘은 커밋하지 마세요";
+    assert_eq!(*b.core.sent.lock().unwrap(), [text]);
+    assert_eq!(b.c.view().notes, "");
+    // 퇴근한 직원에게 가지 못한 말로 남지 않음
+    assert!(b.c.view().desks.iter().all(|d| d.unsent.is_empty()));
+    b.c.order(announce(true)).await.unwrap();
+    assert_eq!(b.c.view().notes, "/clear 오늘은 커밋하지 마세요");
+    b.c.order(announce(true)).await.unwrap();
+    let twice = "/clear 오늘은 커밋하지 마세요\n/clear 오늘은 커밋하지 마세요";
+    assert_eq!(b.c.view().notes, twice);
+}
+
+#[tokio::test]
+async fn text_waits_while_an_approval_is_open() {
+    let mut b = Bench::with_ssuk().await;
+    b.status("working").await;
+    let (ask, _answer) = b.ask("Bash").await;
+    let text = "공지예요".into();
+    let o = Order::Announce { text, later: false };
+    b.c.order(o).await.unwrap();
+    b.settle().await;
+    // 글과 엔터가 허용할지 묻는 화면의 답이 되면 안 됨
+    assert!(b.core.sent.lock().unwrap().is_empty());
+    b.status("blocked").await;
+    b.answer(ask, Answer::Allow).await;
+    b.settle().await;
+    assert!(b.core.sent.lock().unwrap().is_empty());
+    b.status("working").await;
+    b.settle().await;
+    assert_eq!(*b.core.sent.lock().unwrap(), ["[전체 공지] 공지예요"]);
+    assert!(b.unsent().is_empty());
+}
+
+#[tokio::test]
 async fn text_to_absent_employee_is_kept() {
     let mut b = Bench::new().await;
     b.c.order(hire("ssuk")).await.unwrap();

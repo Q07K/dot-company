@@ -69,6 +69,12 @@ struct EditCompany {
     notes: String,
 }
 
+struct Announce {
+    floor: FloorId,
+    text: String,
+    later: bool,
+}
+
 #[derive(Default)]
 pub struct Shell {
     talks: HashMap<Who, Talk>,
@@ -83,6 +89,7 @@ pub struct Shell {
     move_in: Option<MoveIn>,
     pub(crate) hire: Option<HireForm>,
     edit: Option<EditCompany>,
+    announce: Option<Announce>,
     /// 붙어 있는 도구 화면. 앱이 채움.
     pub tool: Option<(Who, ToolScreen)>,
     /// 거절된 명령의 까닭.
@@ -192,6 +199,15 @@ impl Shell {
                             notes: view.notes.clone(),
                         });
                     }
+                    if let Some((floor, _)) = &v.here
+                        && theme::button(ui, "전체 공지", CARD).clicked()
+                    {
+                        self.announce = Some(Announce {
+                            floor: floor.clone(),
+                            text: String::new(),
+                            later: true,
+                        });
+                    }
                     if theme::button(ui, "회사 들이기", CARD).clicked() {
                         self.move_in = Some(MoveIn::default());
                     }
@@ -220,6 +236,7 @@ impl Shell {
         view: &View,
         out: &mut Vec<BuildingOrder>,
     ) {
+        let whole = ui.available_width();
         let chosen = self.desk(floor, view);
         let look = chosen.and_then(|c| view.desks.iter().position(|d| std::ptr::eq(d, c)));
         if let (Some(desk), Some(look)) = (chosen, look) {
@@ -256,7 +273,7 @@ impl Shell {
             first_desk: first,
             dark: false,
         };
-        match self.office.ui(ui, &view.desks, look, sign) {
+        match self.office.ui(ui, whole, &view.desks, look, sign) {
             Some(Click::Person(n)) => {
                 let id = view.desks[n].employee.id.clone();
                 self.chosen.insert(floor.clone(), id);
@@ -381,6 +398,7 @@ impl Shell {
     /// 열지 못한 층이거나 아직 회사가 없음.
     fn nobody(&mut self, ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
         let at = v.floors.iter().find(|f| Some(&f.floor.id) == v.at.as_ref());
+        let whole = ui.available_width();
         let Some(f) = at else {
             let mut form = std::mem::take(&mut self.first_company);
             side(ui, WELCOME, Stroke::NONE, |ui| {
@@ -399,7 +417,7 @@ impl Shell {
                 me: Some("어떤 회사를 들일까요?"),
                 ..Sign::default()
             };
-            self.office.ui(ui, &[], None, sign);
+            self.office.ui(ui, whole, &[], None, sign);
             return;
         };
         let area = ui.available_rect_before_wrap();
@@ -407,7 +425,7 @@ impl Shell {
             dark: true,
             ..Sign::default()
         };
-        self.office.ui(ui, &[], None, sign);
+        self.office.ui(ui, whole, &[], None, sign);
         let why = f.broken.clone().unwrap_or_default();
         let font = FontId::proportional(theme::SMALL);
         let text = ui.painter().layout(why.clone(), font, RED, 360.0).size().y;
@@ -493,7 +511,7 @@ impl Shell {
             self.move_in = keep.then_some(m);
         }
         let Some((floor, view)) = &v.here else {
-            (self.hire, self.edit) = (None, None);
+            (self.hire, self.edit, self.announce) = (None, None, None);
             return;
         };
         if !view.desks.is_empty()
@@ -504,6 +522,40 @@ impl Shell {
                 *keep &= !self.hire_form(ui, &mut h, view, out);
             });
             self.hire = keep.then_some(h);
+        }
+        if let Some(mut a) = self.announce.take().filter(|a| a.floor == *floor) {
+            let mut keep = true;
+            dialog(ui, "announce", "전체 공지", &mut keep, |ui, keep| {
+                let here = |d: &&Desk| d.presence != Presence::Out;
+                let here = view.desks.iter().filter(here).count();
+                let away = view.desks.len() - here;
+                let label = ui.label(small("공지할 말").color(MUTED));
+                ui.add(
+                    TextEdit::multiline(&mut a.text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+                let text = format!("출근한 직원 {here}명에게 지금 채팅으로 전해요");
+                ui.label(small(text).color(MUTED));
+                ui.checkbox(&mut a.later, small("다음에 출근하는 직원에게도 알리기"));
+                let text = if a.later {
+                    format!("퇴근한 직원 {away}명은 출근할 때 받아요. 회사 정보에서 지울 수 있어요")
+                } else {
+                    format!("퇴근한 직원 {away}명은 받지 못해요")
+                };
+                ui.label(small(text).color(MUTED));
+                let ready = !a.text.trim().is_empty() && (a.later || here > 0);
+                if go(ui, "공지하기", ready) {
+                    let o = Order::Announce {
+                        text: a.text.trim().into(),
+                        later: a.later,
+                    };
+                    out.push(BuildingOrder::On(floor.clone(), o));
+                    *keep = false;
+                }
+            });
+            self.announce = keep.then_some(a);
         }
         // 다른 층으로 갔으면 고치던 것을 그 층에 저장하지 않음
         if let Some(mut e) = self.edit.take().filter(|e| e.floor == *floor) {

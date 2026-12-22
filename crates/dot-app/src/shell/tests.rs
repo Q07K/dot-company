@@ -268,6 +268,38 @@ fn chat_can_be_made_larger_and_smaller() {
 }
 
 #[test]
+fn announcement_is_sent_once() {
+    let mut h = show(building(1, desk(&[])));
+    h.get_by_label("전체 공지").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MultilineTextInput, "공지할 말")
+        .focus();
+    h.run_steps(2);
+    h.event(Event::Text("오늘은 커밋하지 마세요".into()));
+    h.run_steps(2);
+    h.get_by_label("공지하기").click();
+    h.run_steps(3);
+    let order = Order::Announce {
+        text: "오늘은 커밋하지 마세요".into(),
+        later: true,
+    };
+    assert_eq!(h.state().done, [BuildingOrder::On(floor(1), order)]);
+    assert!(h.query_by_label("공지하기").is_none());
+}
+
+#[test]
+fn announcement_says_when_absent_staff_will_not_hear_it() {
+    let mut h = show(busy_company());
+    h.get_by_label("전체 공지").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("출근할 때 받아요").is_some());
+    h.get_by_label("다음에 출근하는 직원에게도 알리기").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("출근할 때 받아요").is_none());
+    assert!(h.query_by_label("퇴근한 직원 1명은 받지 못해요").is_some());
+}
+
+#[test]
 fn person_in_the_office_opens_the_chat() {
     let mut h = show(building(1, desk(&[])));
     h.get_by_label("사무실로").click();
@@ -463,6 +495,10 @@ fn shots() {
         let file = format!("office-{}.png", size[0]);
         h.render().unwrap().save(dir.join(file)).unwrap();
     }
+    let mut h = show(busy_company());
+    h.get_by_label("전체 공지").click();
+    h.run_steps(4);
+    h.render().unwrap().save(dir.join("news.png")).unwrap();
     for hire in [true, false] {
         let mut h = show(building(1, desk(&[])));
         if hire {

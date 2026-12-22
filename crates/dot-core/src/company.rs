@@ -56,6 +56,11 @@ pub enum Order {
     ClockOut(EmployeeId),
     /// 지난 대화를 잇지 않고 출근시킴.
     StartFresh(EmployeeId),
+    /// 출근한 직원 모두에게 말함. `later`면 다음에 출근할 때도 알림.
+    Announce {
+        text: String,
+        later: bool,
+    },
     Say {
         to: EmployeeId,
         text: String,
@@ -462,6 +467,7 @@ impl Company {
                 self.clock_in(&id)?;
             }
             Order::ClockOut(id) => self.clock_out(&id),
+            Order::Announce { text, later } => self.announce(text.trim(), later),
             Order::Say { to, text } => self.say(&to, text),
             Order::Answer { to, ask, answer } => self.answer(&to, ask, answer),
             Order::OpenScreen(id) => {
@@ -581,6 +587,23 @@ impl Company {
 
     // ------------------------------------------------ 말과 답
 
+    fn announce(&mut self, text: &str, later: bool) {
+        if text.is_empty() {
+            return;
+        }
+        if later {
+            let notes = self.file.notes.trim_end();
+            let gap = if notes.is_empty() { "" } else { "\n" };
+            self.file.notes = format!("{notes}{gap}{text}");
+            self.save();
+        }
+        let here = self.seats.iter().filter(|(_, s)| s.live.is_some());
+        let here: Vec<_> = here.map(|(id, _)| id.clone()).collect();
+        for id in here {
+            self.say(&id, format!("[전체 공지] {text}"));
+        }
+    }
+
     fn say(&mut self, id: &EmployeeId, text: String) {
         let Some(seat) = self.seats.get_mut(id) else {
             return;
@@ -608,6 +631,10 @@ impl Company {
         };
         // 상태를 말하기 전에는 폴더를 믿을지 묻는 화면일 수 있음. 글과 엔터가 그 답이 되면 안 됨
         if seat.live.as_ref().is_some_and(|l| !l.reported) {
+            return;
+        }
+        // 결재를 기다리는 동안에는 글과 엔터가 허용이나 거절이 될 수 있음. 답한 뒤 상태가 바뀌면 보냄
+        if !seat.replies.is_empty() || seat.live.as_ref().is_some_and(Live::is_blocked) {
             return;
         }
         let Some(text) = seat.outbox.pop_front() else {

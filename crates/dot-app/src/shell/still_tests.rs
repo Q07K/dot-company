@@ -4,7 +4,7 @@ use super::tests::*;
 use super::*;
 use crate::chat_view::tests::{desk, edit_request};
 use dot_core::hooks::AskId;
-use eframe::egui::{Event, Modifiers, PointerButton, Pos2, pos2};
+use eframe::egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
 
 type H = Harness<'static, S>;
@@ -46,7 +46,10 @@ fn screens() -> Vec<(&'static str, H)> {
     hire.get_by_label("새 직원 채용").click();
     let info = show(building(1, desk(&[])));
     info.get_by_label("회사 정보").click();
+    let news = show(busy_company());
+    news.get_by_label("전체 공지").click();
     let mut all = vec![
+        ("news", news),
         ("list", list),
         ("chat", show(building(1, asked))),
         ("hire", hire),
@@ -60,7 +63,6 @@ fn screens() -> Vec<(&'static str, H)> {
 fn nothing_moves_when_a_button_is_hovered_or_pressed() {
     let away = pos2(2.0, 2.0);
     for (name, mut h) in screens() {
-        // 좁은 창에서는 사무실을 끌어 옮길 수 있어 넓은 창에서 봄
         h.set_size([1601.0, 901.0].into());
         h.event(Event::PointerMoved(away));
         h.run_steps(5);
@@ -71,6 +73,10 @@ fn nothing_moves_when_a_button_is_hovered_or_pressed() {
             h.event(Event::PointerMoved(at));
             h.run_steps(3);
             assert_eq!(moved(&before, &h), [], "{name}: {button} 위에 올림");
+            // 사무실 안에서 누르고 옮기면 사무실이 끌려 옴
+            if button.ends_with("자리") || button.ends_with("빈 책상") {
+                continue;
+            }
             press(&mut h, at, true);
             assert_eq!(moved(&before, &h), [], "{name}: {button} 누름");
             // 밖에서 떼면 눌리지 않음
@@ -79,6 +85,44 @@ fn nothing_moves_when_a_button_is_hovered_or_pressed() {
             assert_eq!(moved(&before, &h), [], "{name}: {button} 뗌");
         }
     }
+}
+
+/// 왼쪽으로 끎.
+fn drag(h: &mut H, from: Pos2, by: f32) {
+    h.event(Event::PointerMoved(from));
+    h.run_steps(1);
+    press(h, from, true);
+    for n in 1..=10 {
+        let at = from - vec2(by * n as f32 / 10.0, 0.0);
+        h.event(Event::PointerMoved(at));
+        h.run_steps(1);
+    }
+    // 놓은 뒤 미끄러지지 않게 잠깐 멈춤
+    h.run_steps(5);
+    press(h, from - vec2(by, 0.0), false);
+    h.run_steps(5);
+}
+
+#[test]
+fn office_can_be_dragged_while_chatting() {
+    let mut h = show(building(1, desk(&[])));
+    h.set_size([1600.0, 1000.0].into());
+    h.run_steps(5);
+    let seat = |h: &H| h.get_by_label("빈 책상").rect().left();
+    h.get_by_label("사무실로").click();
+    h.run_steps(5);
+    let before = seat(&h);
+    // 채팅을 열어도 사무실은 그대로 있음
+    h.get_by_label("쑥 · 대기").click();
+    h.run_steps(5);
+    assert_eq!(seat(&h), before);
+    drag(&mut h, pos2(500.0, 470.0), 200.0);
+    assert!(seat(&h) < before - 150.0);
+    let moved = seat(&h);
+    // 옮긴 자리는 채팅을 닫아도 그대로
+    h.get_by_label("사무실로").click();
+    h.run_steps(5);
+    assert_eq!(seat(&h), moved);
 }
 
 #[test]
