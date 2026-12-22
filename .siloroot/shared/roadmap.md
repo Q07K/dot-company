@@ -14,7 +14,7 @@ created: 2026-12-22
 
 | 기능 | 요구사항 | 상태 |
 | --- | --- | --- |
-| 첫 버전: 직원을 뽑고 일을 맡기는 회사 | `shared/requirements/first-version.md` | 시작 전. 범위 승인 대기 |
+| 첫 버전: 직원을 뽑고 일을 맡기는 회사 | `shared/requirements/first-version.md` | 진행 중. 범위 확정, 남은 화면 시안 만드는 중 |
 
 ## 다음
 
