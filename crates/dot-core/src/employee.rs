@@ -1,6 +1,6 @@
 //! 직원. 앱이 보관하고, 실행 중인 에이전트는 herdr-core가 맡음.
 
-use crate::tools::ToolId;
+use crate::{report::FORM, tools::ToolId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -222,7 +222,8 @@ pub fn role_text(e: &Employee, job: &str, notes: &str) -> String {
             role += &format!("\n# {title}\n\n{}\n", text.trim());
         }
     }
-    role
+    // 양식의 제목이 뒤의 글과 섞이지 않게 맨 끝에 둠
+    role + &format!("\n# 업무 보고\n\n{FORM}")
 }
 
 /// 열쇠가 로그에 찍히지 않게 함.

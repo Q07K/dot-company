@@ -496,7 +496,12 @@ fn shots() {
             target: target.into(),
         })
     };
-    let done = |id: &str| Entry::Hook(Hook::ToolFinished { id: id.into() });
+    let done = |id: &str| {
+        Entry::Hook(Hook::ToolFinished {
+            id: id.into(),
+            failed: false,
+        })
+    };
     let old = id();
     let mut talk = vec![
         prompt("결제 재시도 때 중복 결제가 안 되게 막아 줘"),

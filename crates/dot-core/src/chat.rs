@@ -4,9 +4,13 @@ use crate::{
     claude::{Ask, Hook},
     hooks::AskId,
     meeting::is_meeting,
+    report::{WorkReport, is_rewrite},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+
+/// 앱을 다시 켜면 남기는 알림.
+pub const AWAY: &str = "앱이 꺼진 동안의 대화는 여기에 없어요";
 
 /// 대화 파일에 한 줄씩 저장되는 것.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +31,8 @@ pub enum Entry {
     Notice {
         text: String,
     },
+    /// 사람이 마지막 일의 보고를 받음.
+    Taken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +60,13 @@ pub enum Item {
     Did {
         steps: Vec<Step>,
     },
+    /// 양식대로 쓴 마지막 말.
+    Report {
+        report: WorkReport,
+        seen: Seen,
+        /// 사람이 받았는지.
+        taken: bool,
+    },
     Asked {
         id: AskId,
         ask: Ask,
@@ -71,6 +84,74 @@ pub struct Step {
     pub done: bool,
     /// 사람이 거절해 하지 않은 일.
     pub denied: bool,
+    /// 해냈는지 도구가 알려 온 것. 듣지 못하고 지나갔으면 None.
+    pub worked: Option<bool>,
+}
+
+/// 일하는 동안 앱이 도구에게서 들은 것. 직원의 말이 아님.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// 고친 파일의 이름. 명령이 바꾼 파일은 알 수 없음.
+    pub files: Vec<String>,
+    pub commands: Vec<Ran>,
+    /// 그동안 앱이 꺼진 적이 있어 빠진 것이 있을 수 있음.
+    pub away: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub command: String,
+    pub end: End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Done,
+    Failed,
+    Denied,
+    /// 어떻게 끝났는지 듣지 못함.
+    Unheard,
+}
+
+impl Ran {
+    pub fn new(command: &str, end: End) -> Self {
+        let command = command.into();
+        Self { command, end }
+    }
+}
+
+impl Seen {
+    fn new(items: &[Item]) -> Self {
+        let mut seen = Self::default();
+        for i in items {
+            match i {
+                Item::Notice { text } => seen.away |= text == AWAY,
+                Item::Did { steps } => steps.iter().for_each(|s| seen.add(s)),
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    fn add(&mut self, s: &Step) {
+        match s.tool.as_str() {
+            "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+                if s.worked == Some(true) && !self.files.contains(&s.target) {
+                    self.files.push(s.target.clone());
+                }
+            }
+            "Bash" | "PowerShell" => {
+                let end = match s.worked {
+                    _ if s.denied => End::Denied,
+                    Some(true) => End::Done,
+                    Some(false) => End::Failed,
+                    None => End::Unheard,
+                };
+                self.commands.push(Ran::new(&s.target, end));
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,6 +165,14 @@ pub struct Chat {
     command: Option<String>,
     /// 이번 차례에 직원이 말을 했는지.
     spoke: bool,
+    /// 지금 하는 일과 지금 차례가 시작한 항목 자리. 일하는 중에 말을 더 하면 한 일이 여러 차례임.
+    work: usize,
+    turn: usize,
+    /// 차례를 마쳤고 새 말이 없음.
+    over: bool,
+    in_meeting: bool,
+    turns: u64,
+    taken: bool,
 }
 
 impl Chat {
@@ -113,7 +202,40 @@ impl Chat {
                 }
             }
             Entry::Notice { text } => self.items.push(Item::Notice { text: text.clone() }),
+            Entry::Taken => {
+                self.taken = true;
+                if let Some(at) = self.waiting_report()
+                    && let Item::Report { taken, .. } = &mut self.items[at]
+                {
+                    *taken = true;
+                }
+            }
         }
+    }
+
+    /// 사람이 아직 받지 않은 보고서와, 그 일을 하는 동안 앱이 본 것.
+    pub fn report(&self) -> Option<(&WorkReport, &Seen)> {
+        match &self.items[self.waiting_report()?] {
+            Item::Report { report, seen, .. } => Some((report, seen)),
+            _ => None,
+        }
+    }
+
+    /// 보고서에 말로 답했으면 더 기다리지 않음. 그 사이의 회의는 답이 아님.
+    fn waiting_report(&self) -> Option<usize> {
+        let stop = |i: &Item| matches!(i, Item::Me { .. } | Item::Report { .. });
+        let at = self.items.iter().rposition(stop)?;
+        matches!(self.items[at], Item::Report { taken: false, .. }).then_some(at)
+    }
+
+    /// 회의를 빼고 지금까지 마친 차례의 수.
+    pub fn turns(&self) -> u64 {
+        self.turns
+    }
+
+    /// 마지막으로 마친 일의 보고를 사람이 받았는지.
+    pub fn is_taken(&self) -> bool {
+        self.taken
     }
 
     /// 아직 답하지 않은 가장 오래된 결재 요청.
@@ -130,7 +252,13 @@ impl Chat {
         match h {
             Hook::Prompt { text } => {
                 self.end_turn();
-                if is_meeting(text) {
+                self.taken = false;
+                if std::mem::take(&mut self.over) && !is_rewrite(text) {
+                    self.work = self.items.len();
+                }
+                self.turn = self.items.len();
+                self.in_meeting = is_meeting(text);
+                if self.in_meeting {
                     let text = "회의에서 차례를 받았어요".into();
                     self.items.push(Item::Notice { text });
                 } else if self.command.take().as_ref() != Some(text) {
@@ -174,12 +302,16 @@ impl Chat {
                         target: target.clone(),
                         done: false,
                         denied: false,
+                        worked: None,
                     });
                 }
             }
-            Hook::ToolFinished { id } => {
-                if let Some(spot) = self.working.remove(id) {
-                    self.finish_step(spot);
+            Hook::ToolFinished { id, failed } => {
+                if let Some((item, step)) = self.working.remove(id) {
+                    self.finish_step((item, step));
+                    if let Item::Did { steps } = &mut self.items[item] {
+                        steps[step].worked = Some(!failed);
+                    }
                 }
             }
             Hook::Stopped { last } => {
@@ -191,8 +323,42 @@ impl Chat {
                         done: true,
                     });
                 }
+                if !self.in_meeting {
+                    self.turns += 1;
+                    self.find_report(last.as_deref());
+                }
+                (self.over, self.taken) = (true, false);
+                self.turn = self.items.len();
             }
             Hook::Ask(_) | Hook::Other => {}
+        }
+    }
+
+    /// 이번 차례의 마지막 말이 양식대로면 보고서로 바꿈.
+    fn find_report(&mut self, last: Option<&str>) {
+        let said = |i: &Item| matches!(i, Item::Said { .. });
+        let at = self
+            .items
+            .iter()
+            .rposition(said)
+            .filter(|n| *n >= self.turn);
+        let said = at.and_then(|n| match &self.items[n] {
+            Item::Said { text, .. } => Some(text.trim()),
+            _ => None,
+        });
+        let Some(report) = last.or(said).and_then(WorkReport::read) else {
+            return;
+        };
+        let same = said
+            .is_some_and(|s| last.is_none_or(|l| l.contains(s)) || WorkReport::read(s).is_some());
+        let item = Item::Report {
+            report,
+            seen: Seen::new(&self.items[self.work..]),
+            taken: false,
+        };
+        match at.filter(|_| same) {
+            Some(n) => self.items[n] = item,
+            None => self.items.push(item),
         }
     }
 

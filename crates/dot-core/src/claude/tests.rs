@@ -194,11 +194,17 @@ fn reads_talk_and_steps() {
     );
     assert_eq!(
         hook("PostToolUse", json!({"tool_use_id": "u1"})),
-        Hook::ToolFinished { id: "u1".into() }
+        Hook::ToolFinished {
+            id: "u1".into(),
+            failed: false
+        }
     );
     assert_eq!(
         hook("PostToolUseFailure", json!({"tool_use_id": "u1"})),
-        Hook::ToolFinished { id: "u1".into() }
+        Hook::ToolFinished {
+            id: "u1".into(),
+            failed: true
+        }
     );
     assert_eq!(
         hook("Stop", json!({"last_assistant_message": "다 했어요"})),

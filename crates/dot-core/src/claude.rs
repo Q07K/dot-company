@@ -108,6 +108,9 @@ pub enum Hook {
     },
     ToolFinished {
         id: String,
+        /// 도구가 하지 못했다고 함.
+        #[serde(default)]
+        failed: bool,
     },
     Stopped {
         last: Option<String>,
@@ -185,8 +188,9 @@ pub fn parse_hook(body: &[u8]) -> Result<HookCall, serde_json::Error> {
             tool: text("tool_name"),
             target: target(input),
         },
-        "PostToolUse" | "PostToolUseFailure" => Hook::ToolFinished {
+        event @ ("PostToolUse" | "PostToolUseFailure") => Hook::ToolFinished {
             id: text("tool_use_id"),
+            failed: event == "PostToolUseFailure",
         },
         "PermissionRequest" => {
             let tool = text("tool_name");

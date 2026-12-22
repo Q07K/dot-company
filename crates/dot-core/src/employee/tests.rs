@@ -36,7 +36,17 @@ fn role_text_joins_the_job_and_company_notes() {
 #[test]
 fn empty_parts_leave_no_heading_in_the_role_text() {
     let role = role_text(&ssuk(), " \n", "  \n");
-    assert!(!role.contains('#') && !role.contains("부서"), "{role}");
+    for no in ["직무에서 지킬 것", "모두에게 알릴 것", "부서"] {
+        assert!(!role.contains(no), "{no}: {role}");
+    }
+}
+
+/// 뒤에 다른 글이 오면 양식의 마지막 칸에 들어갈 것으로 읽힐 수 있음.
+#[test]
+fn report_form_is_the_last_thing_in_the_role_text() {
+    let role = role_text(&ssuk(), "요청받은 범위만 고친다.", "테스트를 먼저 쓸 것");
+    assert!(role.trim_end().ends_with(crate::report::FORM.trim_end()));
+    assert_eq!(role.matches("## 확인한 것").count(), 1);
 }
 
 #[test]

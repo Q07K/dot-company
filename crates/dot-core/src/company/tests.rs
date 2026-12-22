@@ -1,6 +1,7 @@
 use super::*;
 use crate::employee::Job;
 use crate::meeting::Pause;
+use crate::report::Reply;
 use crate::tools::OwnTool;
 use crate::{
     chat::Item,
@@ -1164,7 +1165,7 @@ async fn question_on_the_tool_screen_is_counted_as_waiting() {
 async fn taken_report_does_not_wait_until_the_next_one() {
     let mut b = Bench::with_ssuk().await;
     b.status("done").await;
-    b.c.order(Order::TakeReport(id("ssuk"))).await.unwrap();
+    b.take(None).await;
     assert_eq!((b.desk().presence, b.c.view().waiting), (Presence::Idle, 0));
     // 같은 상태가 다시 와도 되살아나지 않음
     b.status("done").await;
@@ -1178,9 +1179,149 @@ async fn taken_report_does_not_wait_until_the_next_one() {
 async fn only_a_report_can_be_taken() {
     let mut b = Bench::with_ssuk().await;
     b.status("working").await;
-    b.c.order(Order::TakeReport(id("ssuk"))).await.unwrap();
+    b.take(None).await;
     b.status("done").await;
     assert_eq!(b.desk().waits(), Some(Wait::Done));
+}
+
+const REPORT: &str =
+    "# 고쳤어요\n## 한 일\n- 하나\n## 확인한 것\n- 확인함: 둘\n## 다음 할 일\n없음";
+
+impl Bench {
+    /// 지금 보고를 받음.
+    async fn take(&mut self, reply: Option<Reply>) {
+        let turn = self.desk().chat.turns();
+        self.take_turn(turn, reply).await;
+    }
+
+    async fn take_turn(&mut self, turn: u64, reply: Option<Reply>) {
+        let from = id("ssuk");
+        let order = Order::TakeReport { from, turn, reply };
+        self.c.order(order).await.unwrap();
+        self.settle().await;
+    }
+
+    /// 일을 맡아 마침. 끝난 뒤의 상태는 도구마다 다름.
+    async fn work(&mut self, last: &str, after: &str) {
+        self.hook("UserPromptSubmit", json!({"prompt": "고쳐 줘"}))
+            .await;
+        self.status("working").await;
+        self.hook("Stop", json!({"last_assistant_message": last}))
+            .await;
+        self.status(after).await;
+        self.settle().await;
+    }
+
+    async fn back(self, state: &str) -> Self {
+        let mut b = self.restart(None).await;
+        let list = vec![terminal("dot-ssuk", Some(state))];
+        b.c.on_core(CoreEvent::Snapshot(list)).await;
+        b.settle().await;
+        b
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.core.sent.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn report_waits_whatever_the_tool_says_after_it() {
+    for state in ["done", "idle"] {
+        let mut b = Bench::with_ssuk().await;
+        b.work(REPORT, state).await;
+        let d = b.desk();
+        assert_eq!(
+            (d.waits(), d.presence.clone()),
+            (Some(Wait::Done), Presence::Done)
+        );
+        assert_eq!(d.report().unwrap().0.title, "고쳤어요");
+        assert_eq!((b.c.view().waiting, b.c.counts().waiting), (1, 1));
+        b.take(None).await;
+        assert_eq!((b.desk().waits(), b.c.view().waiting), (None, 0), "{state}");
+        // 아무 말도 적지 않았으면 직원에게 가는 것이 없음
+        assert_eq!(b.sent(), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn taken_report_stays_taken_after_a_restart() {
+    for (last, state) in [(REPORT, "done"), (REPORT, "idle"), ("네", "done")] {
+        let mut b = Bench::with_ssuk().await;
+        b.work(last, state).await;
+        let b = b.back(state).await;
+        assert_eq!(b.desk().waits(), Some(Wait::Done), "{last}: 아직 받지 않음");
+        let mut b = b;
+        b.take(None).await;
+        let b = b.back(state).await;
+        assert_eq!(b.desk().waits(), None, "{last}");
+        let mut b = b.back(state).await;
+        assert_eq!(b.desk().waits(), None, "{last}");
+        b.work(REPORT, state).await;
+        assert_eq!(b.desk().waits(), Some(Wait::Done), "{last}: 새 보고");
+    }
+}
+
+#[tokio::test]
+async fn work_finished_while_the_app_was_off_is_not_called_taken() {
+    let mut b = Bench::with_ssuk().await;
+    b.work(REPORT, "done").await;
+    b.take(None).await;
+    b.hook("UserPromptSubmit", json!({"prompt": "문서도"}))
+        .await;
+    let b = b.back("done").await;
+    assert_eq!(b.desk().waits(), Some(Wait::Done));
+    assert!(b.desk().report().is_none());
+}
+
+#[tokio::test]
+async fn reply_is_told_to_the_employee_once() {
+    let mut b = Bench::with_ssuk().await;
+    b.work(REPORT, "done").await;
+    b.take(Some(Reply::Redo("시험이 빠졌어요".into()))).await;
+    assert_eq!(b.desk().waits(), None);
+    assert_eq!(b.sent(), ["[다시 해 오기] 시험이 빠졌어요"]);
+    assert_eq!(b.desk().pending, b.sent());
+}
+
+#[tokio::test]
+async fn reply_to_an_old_report_comes_back() {
+    let mut b = Bench::with_ssuk().await;
+    b.work(REPORT, "done").await;
+    let old = b.desk().chat.turns();
+    b.work(REPORT, "done").await;
+    b.take_turn(old, Some(Reply::Next("문서도".into()))).await;
+    // 보지 못한 보고를 받은 것으로 치지 않음
+    assert_eq!(b.desk().waits(), Some(Wait::Done));
+    assert_eq!((b.sent(), b.unsent()), (vec![], vec!["문서도".to_string()]));
+}
+
+#[tokio::test]
+async fn reply_waits_while_an_approval_is_open() {
+    let mut b = Bench::with_ssuk().await;
+    b.work(REPORT, "done").await;
+    let turn = b.desk().chat.turns();
+    let (_, _answer) = b.ask("Bash").await;
+    b.take_turn(turn, Some(Reply::Next("문서도".into()))).await;
+    assert_eq!(b.sent(), [""; 0]);
+    assert_eq!(b.unsent(), ["문서도"]);
+}
+
+#[tokio::test]
+async fn role_file_tells_how_to_report() {
+    let b = Bench::with_ssuk().await;
+    let argv = b.argv();
+    let at = argv
+        .iter()
+        .position(|a| a == "--append-system-prompt-file")
+        .unwrap();
+    let role = std::fs::read_to_string(&argv[at + 1]).unwrap();
+    assert_eq!(role.matches("## 확인한 것").count(), 1);
+    let b = Bench::starting(ToolId::Codex).await;
+    let told = b.argv().iter().any(|a| {
+        a.starts_with("developer_instructions=") && a.matches("## 확인한 것").count() == 1
+    });
+    assert!(told);
 }
 
 #[tokio::test]

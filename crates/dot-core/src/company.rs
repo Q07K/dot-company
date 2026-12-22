@@ -3,12 +3,13 @@
 //! 터미널에 시키는 일은 뒤에서 돌리고 결과를 `tick`에서 받음. 느린 터미널 하나가 다른 것을 막지 않게 함.
 
 use crate::{
-    chat::{Answered, Chat, Entry, Item},
+    chat::{AWAY, Answered, Chat, Entry, Item, Seen},
     claude::{Change, Hook, HookCall},
     employee::{Employee, EmployeeId, Former, Job, Profile, role_text},
     herdr::{Attached, CoreEvent, HerdrError, Line, Run, Sent, Status, Terminal},
     hooks::{Answer, AskId, HookServer, Incoming, Tokens},
     meeting::{self, Meeting, Person, is_meeting},
+    report::{Reply, WorkReport},
     store::{CompanyFile, Store, StoreError},
     tools::{ToolId, Tools},
 };
@@ -41,7 +42,8 @@ const STOPPED: Duration = Duration::from_secs(5);
 const ANSWERED: Duration = Duration::from_secs(2);
 const COLS: u16 = 120;
 const ROWS: u16 = 40;
-const AWAY_NOTICE: &str = "앱이 꺼진 동안의 대화는 여기에 없어요";
+
+const PASSED: &str = "직원이 그 사이에 다른 일을 해서 전하지 않았어요. 보고를 다시 보고 보내 주세요";
 const ENDED: &str = "직원이 말을 받기 전에 퇴근했어요";
 const UNHEARD_NOTICE: &str = "Codex의 답을 채팅으로 받지 못했어요. 도구 화면에서 답을 볼 수 있어요. 채팅으로 받으려면 다시 출근시키고, Codex가 훅(hooks)을 물으면 확인한 뒤 신뢰해 주세요";
 /// Codex가 대화의 제목을 지으려고 스스로 하는 말.
@@ -92,8 +94,14 @@ pub enum Order {
         ask: AskId,
         answer: Answer,
     },
-    /// 끝낸 일을 봤음. 다음 일을 끝낼 때까지 기다리지 않음.
-    TakeReport(EmployeeId),
+    /// 보고를 받음. 다음 일을 끝낼 때까지 기다리지 않음.
+    TakeReport {
+        from: EmployeeId,
+        /// 사람이 본 보고. `Chat::turns`의 수.
+        turn: u64,
+        /// 직원에게 할 말. 없으면 아무 말도 가지 않음.
+        reply: Option<Reply>,
+    },
     OpenScreen(EmployeeId),
     CloseScreen(EmployeeId),
     /// 회의를 소집함. 퇴근한 사람은 출근시킴.
@@ -221,6 +229,12 @@ impl Desk {
     pub fn waits(&self) -> Option<Wait> {
         let asked = self.chat.open_ask().is_some();
         waits(self.failed.is_some(), asked, self.screen, &self.presence)
+    }
+
+    /// 직원이 들고 온 보고서와 앱이 본 것. 양식 없이 끝냈으면 None.
+    pub fn report(&self) -> Option<(&WorkReport, &Seen)> {
+        let brings = self.waits() == Some(Wait::Done);
+        self.chat.report().filter(|_| brings)
     }
 }
 
@@ -408,7 +422,7 @@ struct Seat {
     sending: Option<String>,
     /// 마지막으로 받은 말이 회의 차례임. 끝나도 나에게 보고하러 오지 않음.
     met: bool,
-    /// 지금의 "다 했음"을 사람이 이미 봤음.
+    /// 지금의 "다 했음"을 사람이 이미 봤음. 도구가 다시 일한다고 할 때까지 남음.
     taken: bool,
     /// 퇴근하면 명부에서 뺌.
     firing: bool,
@@ -486,6 +500,8 @@ impl Seat {
             };
         };
         match status.state.as_str() {
+            // Codex는 일을 마쳐도 쉰다고만 함. 받지 않은 보고서가 있으면 마친 것임
+            "idle" | "done" if self.chat.report().is_some() => Presence::Done,
             "idle" => Presence::Idle,
             "working" => Presence::Working {
                 doing: self.doing(),
@@ -634,6 +650,7 @@ impl Company {
                 _ => None,
             });
             seat.met = last.is_some_and(|t| is_meeting(t));
+            seat.taken = seat.chat.is_taken();
             c.seats.insert(e.id.clone(), seat);
             c.keep_token(&e);
             // 답을 돌려줄 연결이 앱과 함께 끊겼음
@@ -716,12 +733,7 @@ impl Company {
             Order::ReadReport(number) => self.with_number(number, |m| m.read = true),
             Order::MeetAgain { number, text } => self.meet_again(number, text)?,
             Order::Answer { to, ask, answer } => self.answer(&to, ask, answer),
-            Order::TakeReport(id) => {
-                let state = self.state;
-                if let Some(s) = self.seats.get_mut(&id) {
-                    s.taken |= s.presence(state) == Presence::Done;
-                }
-            }
+            Order::TakeReport { from, turn, reply } => self.take_report(&from, turn, reply),
             Order::OpenScreen(id) => {
                 if let Some(s) = self.seats.get_mut(&id).filter(|s| s.live.is_some()) {
                     s.screen = ScreenWish::Open { why: Why::Asked };
@@ -1084,6 +1096,25 @@ impl Company {
         }
     }
 
+    fn take_report(&mut self, id: &EmployeeId, turn: u64, reply: Option<Reply>) {
+        let state = self.state;
+        let Some(seat) = self.seats.get_mut(id) else {
+            return;
+        };
+        let text = reply.map(|r| r.text());
+        if seat.presence(state) != Presence::Done || seat.chat.turns() != turn {
+            if let Some(text) = text {
+                self.not_sent(id, text, PASSED.into());
+            }
+            return;
+        }
+        seat.taken = true;
+        self.record(id, Entry::Taken);
+        if let Some(text) = text {
+            self.say(id, text);
+        }
+    }
+
     fn say(&mut self, id: &EmployeeId, text: String) {
         let Some(seat) = self.seats.get_mut(id) else {
             return;
@@ -1299,10 +1330,9 @@ impl Company {
             return self.send_next(id);
         }
         seat.needs_restart = moved;
-        let noticed =
-            matches!(seat.chat.items.last(), Some(Item::Notice { text }) if text == AWAY_NOTICE);
+        let noticed = matches!(seat.chat.items.last(), Some(Item::Notice { text }) if text == AWAY);
         if !noticed {
-            let text = AWAY_NOTICE.into();
+            let text = AWAY.into();
             self.record(id, Entry::Notice { text });
         }
     }
@@ -1360,6 +1390,7 @@ impl Company {
                         seat.met = is_meeting(text);
                     }
                     Hook::Said { .. } => seat.close(Why::Command),
+                    Hook::Stopped { .. } => seat.taken = false,
                     Hook::Other => return,
                     _ => {}
                 }
