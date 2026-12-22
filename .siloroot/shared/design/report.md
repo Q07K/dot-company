@@ -1,6 +1,6 @@
 ---
 type: design
-status: 확정
+status: 제안
 created: 2026-12-22
 related: [shared/ideas/pixel-company.md, shared/design/employee-management.md, shared/design/meeting.md, shared/design/approval-inbox.md, shared/requirements/first-version.md]
 tags: [보고]
