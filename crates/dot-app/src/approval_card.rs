@@ -176,6 +176,7 @@ fn lines(ui: &mut Ui, id: AskId, make: impl FnOnce() -> Vec<(char, String)>) {
         .max_height(TALLEST)
         .min_scrolled_height(TALLEST);
     area.show_viewport(ui, |ui, view| {
+        theme::keep_bar_room(ui);
         let width = ui.available_width();
         let old = ui.data(|d| d.get_temp::<Arc<Lines>>(key));
         let l = match old {

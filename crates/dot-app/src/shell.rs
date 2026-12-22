@@ -110,20 +110,47 @@ impl Shell {
         if !v.floors.is_empty() {
             self.floors(ui, v, &mut out);
         }
-        if let Some(why) = self.refused.clone() {
-            strip(ui, "refused", RED, |ui| {
-                ui.label(small(why).color(CARD));
-                if theme::button(ui, "알겠어요", CARD).clicked() {
-                    self.refused = None;
-                }
-            });
-        }
         match &v.here {
             Some((floor, view)) => self.here(ui, v, floor, view, &mut out),
             None => self.nobody(ui, v, &mut out),
         }
+        self.notes(ui, v);
         self.dialogs(ui, v, &mut out);
         out
+    }
+
+    /// 알릴 것. 사무실을 밀어내지 않고 그 위에 띄움.
+    fn notes(&mut self, ui: &mut Ui, v: &BuildingView) {
+        let Some(area) = self.office.area else {
+            return;
+        };
+        let place = UiBuilder::new().id_salt("notes").max_rect(area);
+        ui.scope_builder(place, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(why) = self.refused.clone() {
+                strip(ui, RED, |ui| {
+                    if theme::button(ui, "알겠어요", CARD).clicked() {
+                        self.refused = None;
+                    }
+                    ui.add(Label::new(small(why).color(CARD)).wrap());
+                });
+            }
+            let Some((_, view)) = &v.here else { return };
+            let trouble = match view.core {
+                CoreState::Ready => None,
+                CoreState::Connecting => Some("직원들이 있는 곳과 잇는 중이에요".to_string()),
+                CoreState::Missing => {
+                    Some("herdr-core와 끊겼어요. 다시 이어질 때까지 말을 보낼 수 없어요".into())
+                }
+            };
+            let unsaved = view.save_error.as_ref();
+            let unsaved = unsaved.map(|e| format!("저장하지 못했어요: {e}"));
+            for text in [trouble, unsaved].into_iter().flatten() {
+                strip(ui, SAND, |ui| {
+                    ui.add(Label::new(small(text)).wrap());
+                });
+            }
+        });
     }
 
     // ------------------------------------------------ 위쪽
@@ -193,20 +220,6 @@ impl Shell {
         view: &View,
         out: &mut Vec<BuildingOrder>,
     ) {
-        let trouble = match view.core {
-            CoreState::Ready => None,
-            CoreState::Connecting => Some("직원들이 있는 곳과 잇는 중이에요".to_string()),
-            CoreState::Missing => {
-                Some("herdr-core와 끊겼어요. 다시 이어질 때까지 말을 보낼 수 없어요".into())
-            }
-        };
-        let unsaved = view.save_error.as_ref();
-        let unsaved = unsaved.map(|e| format!("저장하지 못했어요: {e}"));
-        for text in [trouble, unsaved].into_iter().flatten() {
-            strip(ui, &text, SAND, |ui| {
-                ui.add(Label::new(small(&text)).wrap());
-            });
-        }
         let chosen = self.desk(floor, view);
         let look = chosen.and_then(|c| view.desks.iter().position(|d| std::ptr::eq(d, c)));
         if let (Some(desk), Some(look)) = (chosen, look) {
@@ -322,6 +335,7 @@ impl Shell {
             });
         let mut open = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            theme::keep_bar_room(ui);
             let desks = || view.desks.iter().enumerate();
             let waiting: Vec<_> = desks()
                 .filter_map(|(n, d)| Some((n, d, waits(d)?)))
@@ -414,6 +428,7 @@ impl Shell {
                 }
                 ui.label(theme::title("이 층을 열지 못했어요"));
                 ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    theme::keep_bar_room(ui);
                     ui.add(Label::new(small(why).color(RED)).wrap());
                 });
                 if theme::button(ui, "다시 열기", GREEN).clicked() {
@@ -574,14 +589,14 @@ fn under_line(ui: &Ui, margin: eframe::egui::Vec2) {
 }
 
 /// 알릴 것이 있는 띠.
-fn strip(ui: &mut Ui, id: &str, fill: Color32, body: impl FnOnce(&mut Ui)) {
+fn strip(ui: &mut Ui, fill: Color32, body: impl FnOnce(&mut Ui)) {
     let bar = Frame::new()
         .fill(fill)
         .inner_margin(Margin::symmetric(16, 8));
-    Panel::top(Id::unique(id))
-        .show_separator_line(false)
-        .frame(bar)
-        .show(ui, |ui| ui.horizontal(body));
+    bar.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(body);
+    });
 }
 
 /// 오른쪽 칸. 창이 좁으면 사무실도 조금은 보이게 줄임.
@@ -814,3 +829,6 @@ fn pick_folder(ctx: eframe::egui::Context) -> Receiver<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod still_tests;

@@ -94,6 +94,8 @@ pub struct Office {
     drawn: Option<(Scene, TextureHandle)>,
     /// 좁은 창에서 고른 직원이 보이게 한 번 옮김.
     shown: Option<usize>,
+    /// 지난번에 그린 자리. 알림을 이 위에 띄움.
+    pub area: Option<Rect>,
     /// 채팅을 열기 전에 보던 자리.
     before: Vec2,
 }
@@ -114,6 +116,7 @@ impl Office {
         chosen: Option<usize>,
         sign: Sign,
     ) -> Option<Click> {
+        self.area = Some(ui.available_rect_before_wrap());
         let find = chosen != self.shown;
         self.shown = chosen;
         let area = ui.available_size() / SCALE;
@@ -134,6 +137,9 @@ impl Office {
         }
         let (scene, texture) = self.drawn.as_ref()?;
         let size = vec2(scene.size.0 as f32, scene.size.1 as f32) * SCALE;
+        // 그림은 창보다 한 칸까지 클 수 있음. 그만큼 끌려 움직이지 않게 함
+        let least = vec2(art::PLAN.0 as f32, (art::PLAN.1 - CUT) as f32) * SCALE;
+        let room = (area * SCALE).max(least);
         let scroll = ScrollArea::both()
             .id_salt("office")
             .auto_shrink(false)
@@ -146,7 +152,7 @@ impl Office {
         };
         let out = scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(room, Sense::hover());
             let rect = Rect::from_min_size(rect.min.round(), size);
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture.id(), rect, uv, Color32::WHITE);

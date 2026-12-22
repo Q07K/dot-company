@@ -49,7 +49,7 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
 }
 
 /// 채팅이 없는 화면들.
-fn empty_views() -> Vec<(&'static str, BuildingView)> {
+pub(super) fn empty_views() -> Vec<(&'static str, BuildingView)> {
     let empty = BuildingView {
         floors: vec![],
         at: None,
@@ -101,13 +101,13 @@ fn empty_screens_have_a_background() {
     assert!(covered(&h));
 }
 
-struct S {
-    shell: Shell,
-    view: BuildingView,
+pub(super) struct S {
+    pub(super) shell: Shell,
+    pub(super) view: BuildingView,
     done: Vec<BuildingOrder>,
 }
 
-fn show(view: BuildingView) -> Harness<'static, S> {
+pub(super) fn show(view: BuildingView) -> Harness<'static, S> {
     // 채팅을 열어 둔 채로 시작함
     let mut shell = Shell::default();
     for n in [1, 2] {
@@ -303,7 +303,7 @@ fn floor_sign_does_not_cover_the_company_name() {
 }
 
 /// 여러 상태의 직원이 있는 회사.
-fn busy_company() -> BuildingView {
+pub(super) fn busy_company() -> BuildingView {
     let ask = crate::chat_view::tests::edit_request(dot_core::hooks::AskId(uuid::Uuid::new_v4()));
     let said = dot_core::chat::Entry::Hook(dot_core::claude::Hook::Said {
         message_id: "a".into(),

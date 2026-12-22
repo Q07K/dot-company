@@ -33,3 +33,12 @@ related: [shared/decisions/office-layout.md, shared/design/office-screen.md]
 - 선은 3픽셀, 모서리는 둥글리지 않음
 - 그림은 `art.rs`에서 만들고 정수배로만 키움. 사무실은 2배
 - 글자 크기는 12, 15, 24만 씀
+
+## 흔들리지 않게
+
+- 올리거나 누르거나 상태가 바뀌어도 다른 것의 자리와 크기는 그대로 둠
+- 버튼은 `theme::button`만 씀. egui의 `Button`은 누르는 순간 크기가 달라짐
+- 잠깐 떴다 사라지는 알림은 사무실 위에 띄움. 줄을 끼워 넣어 아래를 밀지 않음
+- 되묻는 말은 원래 있던 줄을 대신함
+- 스크롤되는 칸은 `theme::keep_bar_room`으로 막대 자리를 늘 비워 둠
+- 시험: `shell/still_tests.rs`. 새 화면은 `screens()`에 더함

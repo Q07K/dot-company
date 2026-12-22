@@ -1,9 +1,9 @@
 //! 색, 글꼴, 네모난 단추와 칸.
 
 use eframe::egui::{
-    self, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Margin, Rect, Response, RichText, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
-    style::ScrollStyle, vec2,
+    self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
+    Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Theme, Ui,
+    UiBuilder, WidgetInfo, style::ScrollStyle, vec2,
 };
 use std::sync::Arc;
 
@@ -88,7 +88,19 @@ pub fn set(ctx: &Context) {
         ]
         .into();
         s.spacing.item_spacing = vec2(8.0, 8.0);
-        s.spacing.scroll = ScrollStyle::solid();
+        // 막대가 생기고 사라져도 내용의 너비가 바뀌지 않게 위에 띄움
+        s.spacing.scroll = ScrollStyle {
+            floating_width: BAR - 6.0,
+            bar_width: BAR - 6.0,
+            floating_allocated_width: 0.0,
+            dormant_background_opacity: 0.6,
+            dormant_handle_opacity: 1.0,
+            active_background_opacity: 0.6,
+            active_handle_opacity: 1.0,
+            interact_background_opacity: 0.6,
+            interact_handle_opacity: 1.0,
+            ..ScrollStyle::floating()
+        };
         s.spacing.button_padding = vec2(10.0, 7.0);
         let v = &mut s.visuals;
         v.override_text_color = Some(INK);
@@ -108,9 +120,23 @@ pub fn set(ctx: &Context) {
             w.corner_radius = CornerRadius::ZERO;
             w.expansion = 0.0;
         }
-        v.widgets.inactive.bg_stroke = Stroke::new(LINE, INK);
-        v.widgets.hovered.bg_stroke = Stroke::new(LINE, INK);
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.bg_stroke = Stroke::new(LINE, INK);
+        }
     });
+}
+
+/// 스크롤 막대의 자리.
+const BAR: f32 = 14.0;
+
+/// 스크롤되는 칸의 맨 처음에 부름. 막대의 자리를 늘 비워 둠.
+pub fn keep_bar_room(ui: &mut Ui) {
+    ui.set_max_width(ui.available_width() - BAR);
 }
 
 pub fn line() -> Stroke {
@@ -147,13 +173,23 @@ pub fn mouse_button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
 
 fn button_with(ui: &mut Ui, text: &str, fill: Color32, sense: Sense) -> Response {
     let color = on(fill);
-    let b = Button::new(small(text).color(color))
-        .fill(fill)
-        .stroke(line())
-        .sense(sense);
-    let r = ui.add(b);
+    // egui의 단추는 상태마다 크기가 달라져 옆과 아래를 밀어냄. 크기는 글로만 정함
+    let font = FontId::proportional(SMALL);
+    let galley = ui.painter().layout_no_wrap(text.into(), font, color);
+    let size = galley.size() + ui.spacing().button_padding * 2.0;
+    let (rect, r) = ui.allocate_exact_size(size.ceil(), sense);
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    ui.painter().rect_filled(rect, 0.0, INK);
+    ui.painter().rect_filled(rect.shrink(LINE), 0.0, fill);
+    let at = (rect.center() - galley.size() / 2.0).round();
     let down = r.is_pointer_button_down_on() && ui.is_enabled();
-    bevel(ui, r.rect.shrink(LINE), 3.0, shade(fill), down);
+    bevel(ui, rect.shrink(LINE), 3.0, shade(fill), down);
+    ui.painter().galley(at, galley, color);
+    if r.has_focus() {
+        let ring = Stroke::new(2.0, YELLOW);
+        ui.painter()
+            .rect_stroke(rect, 0.0, ring, StrokeKind::Outside);
+    }
     if r.hovered() && ui.is_enabled() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

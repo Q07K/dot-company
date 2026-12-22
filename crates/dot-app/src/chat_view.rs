@@ -140,6 +140,7 @@ fn header(ui: &mut Ui, desk: &Desk, large: bool, talk: &mut Talk, action: &mut C
         desk.presence,
         Presence::Starting | Presence::Working { .. } | Presence::Waiting
     );
+    talk.leaving &= losing;
     ui.horizontal(|ui| {
         portrait(ui, talk.look, 2.0);
         ui.vertical(|ui| {
@@ -149,9 +150,26 @@ fn header(ui: &mut Ui, desk: &Desk, large: bool, talk: &mut Talk, action: &mut C
                 let (word, color) = presence(&desk.presence);
                 theme::badge(ui, word, color);
             });
-            ui.label(small(&desk.employee.role).color(MUTED));
+            // 묻는 말이 이 줄을 대신함. 줄이 늘면 아래의 대화가 밀림
+            if talk.leaving {
+                let text = "지금 퇴근하면 하던 일이 중간에 끊겨요";
+                ui.label(small(text).color(RED));
+            } else {
+                ui.label(small(&desk.employee.role).color(MUTED));
+            }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if talk.leaving {
+                // "퇴근"을 두 번 눌러도 퇴근되지 않게 그 자리에는 "계속 일하기"가 옴
+                if theme::button(ui, "퇴근시키기", RED).clicked() {
+                    talk.leaving = false;
+                    *action = ChatAction::ClockOut;
+                }
+                if theme::button(ui, "계속 일하기", CARD).clicked() {
+                    talk.leaving = false;
+                }
+                return;
+            }
             if theme::button(ui, "사무실로", CARD).clicked() {
                 *action = ChatAction::Leave;
             }
@@ -179,19 +197,6 @@ fn header(ui: &mut Ui, desk: &Desk, large: bool, talk: &mut Talk, action: &mut C
             }
         });
     });
-    talk.leaving &= losing;
-    if talk.leaving {
-        ui.horizontal(|ui| {
-            ui.label(small("지금 퇴근하면 하던 일이 중간에 끊겨요").color(RED));
-            if theme::button(ui, "퇴근시키기", RED).clicked() {
-                talk.leaving = false;
-                *action = ChatAction::ClockOut;
-            }
-            if theme::button(ui, "계속 일하기", CARD).clicked() {
-                talk.leaving = false;
-            }
-        });
-    }
     if desk.needs_restart {
         let text =
             "앱이 새 자리에서 켜져 이 직원의 말을 받지 못해요. 퇴근했다가 다시 출근하면 이어져요";
@@ -239,6 +244,7 @@ fn items(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show(ui, |ui| {
+            theme::keep_bar_room(ui);
             ui.add_space(8.0);
             if skip > 0 && theme::button(ui, "이전 대화 더 보기", CARD).clicked() {
                 talk.older += 1;
@@ -389,6 +395,7 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
     if let Some(why) = &desk.failed {
         ui.label(small("출근하지 못했어요").color(RED));
         ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+            theme::keep_bar_room(ui);
             ui.add(Label::new(small(why)).wrap());
         });
     }
