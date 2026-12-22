@@ -912,3 +912,34 @@ async fn unfinished_meeting_waits_after_restart() {
     let why = Some(Pause::Trouble("앱을 껐다 켰어요".into()));
     assert_eq!(b.meeting().pause, why);
 }
+
+#[tokio::test]
+async fn meeting_turn_is_not_a_report_to_me_after_restart() {
+    let mut b = meeting().await;
+    b.speak("ssuk", "고치죠\n[동의]").await;
+    let mut b = b.restart(None).await;
+    let snapshot = CoreEvent::Snapshot(vec![terminal("dot-ssuk", Some("done"))]);
+    b.c.on_core(snapshot).await;
+    b.settle().await;
+    assert_eq!(b.desk().presence, Presence::Idle);
+    // 회의 뒤에 맡긴 일은 보고하러 옴
+    b.hook_of("ssuk", "UserPromptSubmit", json!({"prompt": "고쳐 줘"}))
+        .await;
+    let mut b = b.restart(None).await;
+    let snapshot = CoreEvent::Snapshot(vec![terminal("dot-ssuk", Some("done"))]);
+    b.c.on_core(snapshot).await;
+    assert_eq!(b.desk().presence, Presence::Done);
+}
+
+#[tokio::test]
+async fn first_hired_attendee_writes_whatever_the_picking_order() {
+    let mut b = Bench::with_ssuk().await;
+    b.c.order(hire("pat")).await.unwrap();
+    let o = Order::Meet {
+        topic: "가".into(),
+        people: vec![id("pat"), id("ssuk")],
+        limit: 5,
+    };
+    b.c.order(o).await.unwrap();
+    assert_eq!(b.meeting().people[0].id, id("ssuk"));
+}

@@ -478,8 +478,15 @@ impl Company {
         }
         for e in c.file.employees.clone() {
             let mut chat = Chat::default();
-            c.store.entries(&e.id)?.iter().for_each(|x| chat.apply(x));
-            c.seats.insert(e.id.clone(), Seat::new(chat));
+            let entries = c.store.entries(&e.id)?;
+            entries.iter().for_each(|x| chat.apply(x));
+            let mut seat = Seat::new(chat);
+            let last = entries.iter().rev().find_map(|x| match x {
+                Entry::Hook(Hook::Prompt { text }) => Some(text),
+                _ => None,
+            });
+            seat.met = last.is_some_and(|t| is_meeting(t));
+            c.seats.insert(e.id.clone(), seat);
             c.keep_token(&e);
             // 답을 돌려줄 연결이 앱과 함께 끊겼음
             while let Some(ask) = c.seats[&e.id].chat.open_ask() {

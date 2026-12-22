@@ -1,6 +1,6 @@
 ---
 type: design
-status: 확정
+status: 제안
 created: 2026-12-22
 related: [shared/ideas/pixel-company.md, shared/design/report.md, shared/design/employee-management.md]
 tags: [회의]
