@@ -1434,3 +1434,29 @@ async fn unknown_role_becomes_an_empty_job() {
     let job = jobs.iter().find(|j| j.name == "결제 담당").unwrap();
     assert_eq!(job.text, "");
 }
+
+/// 지원서의 첫 업무는 출근하기 전에 보내짐. 어느 쪽이든 글이 사라지지 않음.
+#[tokio::test]
+async fn first_task_waits_for_the_start_or_comes_back() {
+    for refused in [false, true] {
+        let mut b = Bench::new().await;
+        if !refused {
+            b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+        }
+        b.c.order(hire("ssuk")).await.unwrap();
+        let start = b.c.order(Order::ClockIn(id("ssuk"))).await;
+        assert_eq!(start.is_err(), refused);
+        b.say("첫 업무").await;
+        assert!(b.core.sent.lock().unwrap().is_empty());
+        if refused {
+            assert_eq!(b.unsent(), ["첫 업무"]);
+            continue;
+        }
+        assert_eq!(b.desk().pending, ["첫 업무"]);
+        b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
+            .await;
+        b.status("idle").await;
+        b.settle().await;
+        assert_eq!(*b.core.sent.lock().unwrap(), ["첫 업무"]);
+    }
+}

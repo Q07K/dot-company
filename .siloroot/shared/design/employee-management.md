@@ -1,6 +1,6 @@
 ---
 type: design
-status: 사용 중
+status: 확정
 created: 2026-12-22
 related: [shared/conventions/screen-parts.md, shared/design/tool-connections.md, shared/design/company-mapping.md, shared/design/herdr-analysis.md, shared/design/report.md, shared/requirements/first-version.md]
 tags: [직원, herdr]
