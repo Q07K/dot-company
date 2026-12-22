@@ -1280,8 +1280,12 @@ async fn reply_is_told_to_the_employee_once() {
     b.work(REPORT, "done").await;
     b.take(Some(Reply::Redo("시험이 빠졌어요".into()))).await;
     assert_eq!(b.desk().waits(), None);
+    // 화면이 바뀌기 전에 한 번 더 눌림
+    b.take(Some(Reply::Next("문서도".into()))).await;
+    b.take(None).await;
     assert_eq!(b.sent(), ["[다시 해 오기] 시험이 빠졌어요"]);
     assert_eq!(b.desk().pending, b.sent());
+    assert_eq!(b.unsent(), ["문서도"]);
 }
 
 #[tokio::test]
