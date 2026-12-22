@@ -388,7 +388,7 @@ fn did(ui: &mut Ui, steps: &[Step], now: bool) {
 fn verb(tool: &str) -> &str {
     match tool {
         "Read" => "읽기",
-        "Edit" | "MultiEdit" | "NotebookEdit" => "고치기",
+        "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" => "고치기",
         "Write" => "쓰기",
         "Bash" | "PowerShell" => "명령",
         "Glob" | "Grep" => "찾기",

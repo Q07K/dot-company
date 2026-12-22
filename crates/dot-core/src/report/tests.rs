@@ -36,6 +36,22 @@ fn choices(r: &WorkReport) -> Vec<(&str, bool)> {
 }
 
 #[test]
+fn one_line_before_the_form_is_the_title() {
+    let body = "\n\n## 한 일\n- 하나\n## 확인한 것\n- 확인함: 둘\n## 다음 할 일\n없음";
+    let r = read(&format!("add를 고쳤습니다.{body}"));
+    assert_eq!(
+        (r.title.as_str(), r.rest.as_str()),
+        ("add를 고쳤습니다.", "")
+    );
+    // 어느 줄이 제목인지 모르면 짐작하지 않음
+    let r = read(&format!("고쳤어요.\n한 가지 더 있어요.{body}"));
+    assert_eq!(r.title, "");
+    assert_eq!(r.rest, "고쳤어요.\n한 가지 더 있어요.");
+    // 제목이 하나뿐인 글은 여전히 보고서가 아님
+    assert_eq!(WorkReport::read("이렇게 했어요\n## 한 일\n- 하나"), None);
+}
+
+#[test]
 fn full_report_is_read() {
     let r = read(GOOD);
     assert_eq!(r.title, "재시도 로직을 분리했습니다");
@@ -175,7 +191,7 @@ fn form_told_to_employees_is_the_form_that_is_read() {
     let form = form.replace("(결과 한 줄)", "고쳤어요");
     let filled: String = form
         .lines()
-        .map(|l| l.replace('(', "").replace(')', "") + "\n")
+        .map(|l| l.replace(['(', ')'], "") + "\n")
         .collect();
     let r = read(&filled);
     assert_eq!(r.missing(), [""; 0]);

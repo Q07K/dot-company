@@ -59,7 +59,8 @@ fn step(n: usize, tool: &str, target: &str, failed: bool) -> [Entry; 2] {
         tool,
         target,
     };
-    [started, Hook::ToolFinished { id, failed }].map(Entry::Hook)
+    let worked = Some(!failed);
+    [started, Hook::ToolFinished { id, worked }].map(Entry::Hook)
 }
 
 /// 일을 마치고 이 말을 한 민트. 파일 둘을 고치고 명령 셋을 실행함.

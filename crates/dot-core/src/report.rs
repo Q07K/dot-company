@@ -6,9 +6,9 @@ use std::fmt::Write;
 pub const FORM: &str = "\
 맡은 업무를 마치면 마지막 말을 아래 양식으로만 쓰세요. 사장은 이 보고서만 보고 판단합니다.
 
-- 인사, 짧은 물음, 되묻는 말에는 양식을 쓰지 말고 평소처럼 답하세요. [전체 공지]로 시작하는 말에도 쓰지 마세요.
+- 보고서는 무엇을 만들거나 고치거나 조사하거나 검토하는 업무에만 써요. 인사, 되묻는 말, 한두 문장으로 답할 수 있는 물음에는 양식을 쓰지 말고 평소처럼 짧게 답하세요. 답하려고 파일을 읽었더라도 그래요. [전체 공지]로 시작하는 말에도 쓰지 마세요.
 - [dot-company 회의로 시작하는 말을 받으면 이 양식이 아니라 그 말에 적힌 대로 답하세요.
-- 파일로 만들지 말고 답으로 쓰세요. ## 제목은 그대로 두고 순서대로 채우세요. 양식 앞뒤에 다른 말을 붙이지 마세요.
+- 파일로 만들지 말고 답으로 쓰세요. 첫 줄에는 맨 앞에 # 을 붙이고 결과를 한 줄로 쓰세요. ## 제목은 그대로 두고 순서대로 채우세요. 양식 앞뒤에 다른 말을 붙이지 마세요.
 - 직접 해 보고 확인한 것만 확인함으로, 나머지는 아직으로 쓰세요. 끝내지 못했으면 제목에 그렇게 쓰세요.
 - 정해 주세요는 사장이 골라야 이어서 할 수 있을 때만, 한 번에 하나만 쓰세요. 없으면 그 칸을 빼세요.
 - 다음 할 일이 없으면 없음이라고 쓰세요.
@@ -97,14 +97,19 @@ impl WorkReport {
         if !work || (found < 2 && s.title.is_empty()) {
             return None;
         }
+        // `# `를 빠뜨리고 첫 줄에 결과를 쓰는 일이 잦음. 한 줄뿐일 때만 제목으로 봄
+        let (title, rest) = match s.title.is_empty() && !s.rest.contains('\n') {
+            true => (s.rest, String::new()),
+            false => (s.title, s.rest),
+        };
         let [did, checks, question, next] = s.parts.map(Option::unwrap_or_default);
         Some(WorkReport {
-            title: s.title,
+            title,
             did: filled(&did).map(|l| item(l).unwrap_or(l).into()).collect(),
             checks: read_checks(&checks),
             question: Question::read(&question),
             next: filled(&next).collect::<Vec<_>>().join("\n"),
-            rest: s.rest,
+            rest,
         })
     }
 

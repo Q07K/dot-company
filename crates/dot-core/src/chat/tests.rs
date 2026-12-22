@@ -23,7 +23,7 @@ fn tool(id: &str, name: &str) -> Entry {
 fn tool_done(id: &str) -> Entry {
     Entry::Hook(Hook::ToolFinished {
         id: id.into(),
-        failed: false,
+        worked: Some(true),
     })
 }
 fn stopped(last: Option<&str>) -> Entry {
@@ -238,7 +238,10 @@ fn used(id: &str, name: &str, target: &str, failed: Option<bool>) -> Vec<Entry> 
         tool: name.into(),
         target: target.into(),
     };
-    let finished = failed.map(|failed| Hook::ToolFinished { id, failed });
+    let finished = failed.map(|failed| Hook::ToolFinished {
+        id,
+        worked: Some(!failed),
+    });
     let both = [Some(started), finished].into_iter().flatten();
     both.map(Entry::Hook).collect()
 }
@@ -372,6 +375,25 @@ fn only_what_the_tool_said_it_did_is_seen() {
 }
 
 #[test]
+fn unclear_end_is_not_a_success() {
+    let mut all = vec![prompt("고쳐 줘")];
+    all.extend(used("1", "apply_patch", "a.rs, b.rs", Some(false)));
+    all.extend(used("2", "apply_patch", "b.rs", Some(false)));
+    all.extend(used("3", "apply_patch", "", Some(false)));
+    all.extend(used("4", "Bash", "npm test", None));
+    let (id, worked) = ("4".into(), None);
+    all.push(Entry::Hook(Hook::ToolFinished { id, worked }));
+    all.push(stopped(Some(REPORT)));
+    let c = chat(&all);
+    let want = Seen {
+        files: vec!["a.rs".into(), "b.rs".into()],
+        commands: vec![Ran::new("npm test", End::Unheard)],
+        away: false,
+    };
+    assert_eq!(c.report().unwrap().1, &want);
+}
+
+#[test]
 fn time_away_is_told() {
     let notice = Entry::Notice { text: AWAY.into() };
     let c = chat(&[prompt("고쳐 줘"), notice, stopped(Some(REPORT))]);
@@ -382,7 +404,8 @@ fn time_away_is_told() {
 fn old_records_still_open() {
     let old = r#"{"Hook":{"ToolFinished":{"id":"1"}}}"#;
     let e: Entry = serde_json::from_str(old).unwrap();
-    assert_eq!(e, tool_done("1"));
+    let (id, worked) = ("1".into(), None);
+    assert_eq!(e, Entry::Hook(Hook::ToolFinished { id, worked }));
 }
 
 #[test]

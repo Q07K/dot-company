@@ -140,6 +140,14 @@ impl Seen {
                     self.files.push(s.target.clone());
                 }
             }
+            // 한 번에 여러 파일을 고침
+            "apply_patch" if s.worked == Some(true) => {
+                for f in s.target.split(", ").filter(|f| !f.is_empty()) {
+                    if !self.files.iter().any(|h| h == f) {
+                        self.files.push(f.into());
+                    }
+                }
+            }
             "Bash" | "PowerShell" => {
                 let end = match s.worked {
                     _ if s.denied => End::Denied,
@@ -306,11 +314,11 @@ impl Chat {
                     });
                 }
             }
-            Hook::ToolFinished { id, failed } => {
+            Hook::ToolFinished { id, worked } => {
                 if let Some((item, step)) = self.working.remove(id) {
                     self.finish_step((item, step));
                     if let Item::Did { steps } = &mut self.items[item] {
-                        steps[step].worked = Some(!failed);
+                        steps[step].worked = *worked;
                     }
                 }
             }

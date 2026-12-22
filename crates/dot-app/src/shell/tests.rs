@@ -501,7 +501,7 @@ fn shots() {
     let done = |id: &str| {
         Entry::Hook(Hook::ToolFinished {
             id: id.into(),
-            failed: false,
+            worked: Some(true),
         })
     };
     let old = id();
