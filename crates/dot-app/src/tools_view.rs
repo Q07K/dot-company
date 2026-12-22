@@ -31,7 +31,6 @@ pub(crate) enum Pick {
 }
 
 pub struct ToolRoom {
-    pub open: bool,
     pub(crate) pick: Pick,
     /// 고치는 중인 모델 이름.
     model: Option<String>,
@@ -54,7 +53,6 @@ struct Form {
 impl Default for ToolRoom {
     fn default() -> Self {
         Self {
-            open: false,
             pick: Pick::Tool(ToolId::Claude),
             model: None,
             how: false,
@@ -68,7 +66,6 @@ impl Default for ToolRoom {
 impl ToolRoom {
     pub(crate) fn go(&mut self, pick: Pick) {
         *self = Self {
-            open: self.open,
             pick,
             ..Self::default()
         };

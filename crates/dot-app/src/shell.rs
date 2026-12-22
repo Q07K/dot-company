@@ -92,8 +92,17 @@ struct Announce {
     later: bool,
 }
 
+/// 위 띠에서 고르는 방.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Place {
+    #[default]
+    Office,
+    Tools,
+}
+
 #[derive(Default)]
 pub struct Shell {
+    pub(crate) place: Place,
     talks: HashMap<Who, Talk>,
     /// 층마다 채팅을 열어 둔 직원. 없으면 사무실만 보임.
     pub(crate) chosen: HashMap<FloorId, EmployeeId>,
@@ -118,7 +127,7 @@ pub struct Shell {
 impl Shell {
     /// 지금 보고 있는 도구 화면.
     pub fn wants_screen(&self, v: &BuildingView) -> Option<Screen> {
-        if self.tools.open {
+        if self.place == Place::Tools {
             let t = v.tools.terminal.as_ref()?;
             let ready = matches!(t.stage, Stage::Open | Stage::Ended);
             return ready.then_some(Screen::ToolRoom(t.number));
@@ -137,8 +146,8 @@ impl Shell {
     pub fn ui(&mut self, ui: &mut Ui, v: &BuildingView) -> Vec<BuildingOrder> {
         theme::background(ui);
         let mut out = vec![];
-        top(ui, v, &mut self.tools.open);
-        if self.tools.open {
+        top(ui, v, &mut self.place);
+        if self.place == Place::Tools {
             self.tool_room(ui, v, &mut out);
             return out;
         }
@@ -596,7 +605,7 @@ impl Shell {
             // 채용 창을 닫지 않고 두어, 돌아오면 쓰던 것이 남아 있음
             if theme::button(ui, "도구실에서 보기", CARD).clicked() {
                 self.tools.go(Pick::Tool(h.tool.clone()));
-                self.tools.open = true;
+                self.place = Place::Tools;
             }
             hired
         });
@@ -719,7 +728,7 @@ pub fn notice(ui: &mut Ui, text: &str) {
 }
 
 /// 앱 이름과 지금 층의 형편.
-fn top(ui: &mut Ui, v: &BuildingView, in_tools: &mut bool) {
+fn top(ui: &mut Ui, v: &BuildingView, at: &mut Place) {
     let bar = Frame::new()
         .fill(NIGHT)
         .inner_margin(Margin::symmetric(16, 8));
@@ -735,9 +744,9 @@ fn top(ui: &mut Ui, v: &BuildingView, in_tools: &mut bool) {
             ui.label(theme::title(".").color(Color32::from_rgb(0xe0, 0xa6, 0x3a)));
             ui.label(theme::title("COMPANY").color(PAPER));
             ui.add_space(20.0);
-            for (name, tools) in [("사무실", false), ("도구실", true)] {
-                if tab(ui, name, *in_tools == tools) {
-                    *in_tools = tools;
+            for (name, place) in [("사무실", Place::Office), ("도구실", Place::Tools)] {
+                if tab(ui, name, *at == place) {
+                    *at = place;
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
