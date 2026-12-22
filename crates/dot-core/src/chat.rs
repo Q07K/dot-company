@@ -68,6 +68,8 @@ pub struct Step {
     pub tool: String,
     pub target: String,
     pub done: bool,
+    /// 사람이 거절해 하지 않은 일.
+    pub denied: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -104,6 +106,9 @@ impl Chat {
                         *answer = Some(given.clone());
                         break;
                     }
+                }
+                if matches!(given, Answered::Denied { .. }) {
+                    self.deny_step(*id);
                 }
             }
             Entry::Notice { text } => self.items.push(Item::Notice { text: text.clone() }),
@@ -164,6 +169,7 @@ impl Chat {
                         tool: tool.clone(),
                         target: target.clone(),
                         done: false,
+                        denied: false,
                     });
                 }
             }
@@ -183,6 +189,31 @@ impl Chat {
                 }
             }
             Hook::Ask(_) | Hook::Other => {}
+        }
+    }
+
+    /// 결재 요청에는 일의 번호가 없어 도구와 대상으로 찾음.
+    fn deny_step(&mut self, id: AskId) {
+        let ask = self.items.iter().rev().find_map(|i| match i {
+            Item::Asked { id: i, ask, .. } if *i == id => Some(ask),
+            _ => None,
+        });
+        let Some(ask) = ask else { return };
+        let step = |(item, step): (usize, usize)| match &self.items[item] {
+            Item::Did { steps } => steps.get(step),
+            _ => None,
+        };
+        let same = self.working.iter().filter_map(|(key, spot)| {
+            let s = step(*spot).filter(|s| s.tool == ask.tool)?;
+            Some((ask.target() == Some(&s.target), *spot, key.clone()))
+        });
+        let Some((_, (item, step), key)) = same.max() else {
+            return;
+        };
+        self.working.remove(&key);
+        self.finish_step((item, step));
+        if let Item::Did { steps } = &mut self.items[item] {
+            steps[step].denied = true;
         }
     }
 

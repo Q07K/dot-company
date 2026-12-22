@@ -139,8 +139,8 @@ impl ToolScreen {
         }
     }
 
-    /// 남은 자리를 모두 씀.
-    pub fn ui(&mut self, ui: &mut Ui) {
+    /// 남은 자리를 모두 씀. `grab`이면 처음 그릴 때 키보드를 가져옴.
+    pub fn ui(&mut self, ui: &mut Ui, grab: bool) {
         self.receive();
         let font = FontId::monospace(FONT);
         let cell = ui.ctx().fonts_mut(|f| {
@@ -157,7 +157,8 @@ impl ToolScreen {
             self.term.resize(size);
             self.input.resize(size.cols, size.rows);
         }
-        if resp.clicked() || std::mem::take(&mut self.fresh) {
+        let first = std::mem::take(&mut self.fresh);
+        if resp.clicked() || (first && grab) {
             resp.request_focus();
         }
         // 방향 키와 탭, Esc를 터미널이 받음

@@ -16,6 +16,17 @@ type Started = (Arc<FakeCore>, UnboundedSender<CoreEvent>);
 struct FakeSessions {
     cores: Mutex<HashMap<String, Started>>,
     stopped: Mutex<Vec<String>>,
+    /// 켜고 끄는 일이 끝나지 않음.
+    stuck: Mutex<bool>,
+}
+
+impl FakeSessions {
+    async fn wait(&self) {
+        let stuck = *self.stuck.lock().unwrap();
+        if stuck {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -24,6 +35,7 @@ impl Sessions for Arc<FakeSessions> {
         &self,
         session: &str,
     ) -> Result<(Arc<dyn Core>, UnboundedReceiver<CoreEvent>), HerdrError> {
+        self.wait().await;
         let core = Arc::new(FakeCore::default());
         let (tx, rx) = unbounded_channel();
         tx.send(CoreEvent::Snapshot(vec![])).unwrap();
@@ -32,6 +44,7 @@ impl Sessions for Arc<FakeSessions> {
         Ok((core, rx))
     }
     async fn stop(&self, session: &str) -> Result<(), HerdrError> {
+        self.wait().await;
         self.stopped.lock().unwrap().push(session.into());
         Ok(())
     }
@@ -53,7 +66,9 @@ impl Bench {
         let b = Building::open(dir.path().join("data"), sessions.clone())
             .await
             .unwrap();
-        Self { dir, sessions, b }
+        let mut b = Self { dir, sessions, b };
+        b.run().await;
+        b
     }
 
     async fn restart(self) -> Self {
@@ -248,6 +263,7 @@ async fn one_broken_floor_does_not_stop_others() {
     // 파일을 고치고 그 층으로 가면 다시 엶
     std::fs::write(&path, good).unwrap();
     b.b.order(BuildingOrder::GoTo(one.clone())).await.unwrap();
+    b.run().await;
     assert_eq!(b.floor(&one).broken, None);
     assert_eq!(b.b.view().here.unwrap().0, one);
 }
@@ -295,6 +311,7 @@ async fn close_and_reopen_keeps_chats() {
     b.b.order(BuildingOrder::CloseDoor(one.clone()))
         .await
         .unwrap();
+    b.run().await;
     assert_eq!(*b.core(&one).killed.lock().unwrap(), ["dot-ssuk"]);
     assert_eq!(*b.sessions.stopped.lock().unwrap(), [one.session()]);
     assert!(b.floor(&one).floor.closed);
@@ -310,4 +327,40 @@ async fn close_and_reopen_keeps_chats() {
     assert_eq!(b.floor(&one).floor.number, 1);
     assert_eq!(view.desks[0].chat.items.len(), 1);
     assert_eq!(view.desks[0].presence, Presence::Out);
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_floor_does_not_stop_others() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    let two = b.move_in("밤나무").await;
+    b.ssuk(&one, "idle").await;
+    *b.sessions.stuck.lock().unwrap() = true;
+    let folder = b.folder("참나무");
+    let close = BuildingOrder::CloseDoor(two.clone());
+    let moves = async {
+        b.b.order(close).await.unwrap();
+        b.try_move_in("참나무", folder).await.unwrap();
+    };
+    let second = Duration::from_secs(1);
+    tokio::time::timeout(second, moves).await.unwrap();
+    let three = b.b.view().at.unwrap();
+    assert!(b.floor(&three).opening);
+    assert!(b.b.view().here.is_none());
+    // 다른 층은 그대로 일함
+    b.b.order(BuildingOrder::GoTo(one.clone())).await.unwrap();
+    let (to, text) = (id("ssuk"), "안녕".into());
+    b.on_floor(&one, Order::Say { to, text }).await.unwrap();
+    assert_eq!(*b.core(&one).sent.lock().unwrap(), ["안녕"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn floor_without_file_does_not_block_new_companies() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    let dir = b.dir.path().join("data/floors").join(one.as_str());
+    std::fs::remove_file(dir.join("company.json")).unwrap();
+    let mut b = b.restart().await;
+    let folder = b.folder("밤나무");
+    assert_eq!(b.try_move_in("밤나무", folder).await, Ok(()));
 }

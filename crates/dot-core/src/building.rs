@@ -105,6 +105,8 @@ pub struct FloorView {
     pub staff: usize,
     /// 열지 못한 까닭.
     pub broken: Option<String>,
+    /// 문을 여는 중.
+    pub opening: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +159,10 @@ impl Sessions for HerdrSessions {
 
 // ---------------------------------------------------------------- 건물
 
+type Opened = Result<(Arc<dyn Core>, UnboundedReceiver<CoreEvent>), HerdrError>;
+
 enum Event {
+    Opened(Opened),
     Core(CoreEvent),
     Hook(Incoming),
 }
@@ -188,6 +193,10 @@ pub struct Building {
     /// 문 닫거나 열지 못한 층의 이름.
     names: HashMap<FloorId, String>,
     opened: u64,
+    /// 여는 중인 층과 그 번호.
+    opening: HashMap<FloorId, u64>,
+    /// 층마다 뒤에서 켜고 끄는 일. 앞의 일이 끝나야 다음 일을 함.
+    doors: HashMap<FloorId, JoinHandle<()>>,
     tx: UnboundedSender<(FloorId, u64, Event)>,
     rx: UnboundedReceiver<(FloorId, u64, Event)>,
     ticker: Interval,
@@ -215,27 +224,18 @@ impl Building {
             broken: HashMap::new(),
             names: HashMap::new(),
             opened: 0,
+            opening: HashMap::new(),
+            doors: HashMap::new(),
             tx,
             rx,
             ticker,
         };
-        // 세션을 켜는 데 시간이 걸려 층마다 한꺼번에 켬
-        let mut starting = vec![];
-        for f in &b.file.floors {
+        for f in b.file.floors.clone() {
             if let Ok(c) = b.company_file(&f.id) {
                 b.names.insert(f.id.clone(), c.name);
             }
             if !f.closed {
-                let (sessions, id) = (b.sessions.clone(), f.id.clone());
-                starting.push(tokio::spawn(async move {
-                    let started = sessions.start(&id.session()).await;
-                    (id, started)
-                }));
-            }
-        }
-        for s in starting {
-            if let Ok((id, started)) = s.await {
-                b.open_room(&id, started).await;
+                b.start_room(&f.id);
             }
         }
         if !b.file.last.as_ref().is_some_and(|l| b.is_open(l)) {
@@ -263,20 +263,38 @@ impl Building {
         Store::open(self.dir(id))?.load()
     }
 
-    async fn start_room(&mut self, id: &FloorId) {
-        let started = self.sessions.start(&id.session()).await;
-        self.open_room(id, started).await;
+    /// 층마다 뒤에서 차례대로 함. 한 층이 느려도 다른 층은 기다리지 않음.
+    fn at_door(&mut self, id: &FloorId, work: impl Future<Output = ()> + Send + 'static) {
+        let before = self.doors.remove(id);
+        let work = tokio::spawn(async move {
+            if let Some(b) = before {
+                let _ = b.await;
+            }
+            work.await;
+        });
+        self.doors.insert(id.clone(), work);
     }
 
-    async fn open_room(
-        &mut self,
-        id: &FloorId,
-        started: Result<(Arc<dyn Core>, UnboundedReceiver<CoreEvent>), HerdrError>,
-    ) {
+    /// 다 켜지면 `Event::Opened`가 옴.
+    fn start_room(&mut self, id: &FloorId) {
+        if self.opening.contains_key(id) || self.rooms.contains_key(id) {
+            return;
+        }
         self.opened += 1;
+        let opened = self.opened;
+        self.opening.insert(id.clone(), opened);
+        self.broken.remove(id);
+        let (sessions, tx, floor) = (self.sessions.clone(), self.tx.clone(), id.clone());
+        self.at_door(id, async move {
+            let started = sessions.start(&floor.session()).await;
+            let _ = tx.send((floor, opened, Event::Opened(started)));
+        });
+    }
+
+    async fn open_room(&mut self, id: &FloorId, opened: u64, started: Opened) {
         let made = match started {
             Ok((core, events)) => self
-                .make_room(id, core, events)
+                .make_room(id, opened, core, events)
                 .await
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -295,6 +313,7 @@ impl Building {
     async fn make_room(
         &self,
         id: &FloorId,
+        opened: u64,
         core: Arc<dyn Core>,
         events: UnboundedReceiver<CoreEvent>,
     ) -> Result<Room, StoreError> {
@@ -306,10 +325,10 @@ impl Building {
         let company = Company::new(core, store, server, tokens)?;
         Ok(Room {
             company,
-            opened: self.opened,
+            opened,
             pipes: [
-                self.forward(id, events, Event::Core),
-                self.forward(id, hooks, Event::Hook),
+                self.forward(id, opened, events, Event::Core),
+                self.forward(id, opened, hooks, Event::Hook),
             ],
         })
     }
@@ -317,10 +336,11 @@ impl Building {
     fn forward<T: Send + 'static>(
         &self,
         id: &FloorId,
+        opened: u64,
         mut from: UnboundedReceiver<T>,
         wrap: fn(T) -> Event,
     ) -> JoinHandle<()> {
-        let (tx, id, opened) = (self.tx.clone(), id.clone(), self.opened);
+        let (tx, id) = (self.tx.clone(), id.clone());
         tokio::spawn(async move {
             while let Some(e) = from.recv().await {
                 if tx.send((id.clone(), opened, wrap(e))).is_err() {
@@ -334,22 +354,20 @@ impl Building {
 
     pub async fn order(&mut self, o: BuildingOrder) -> Result<(), Refused> {
         match o {
-            BuildingOrder::MoveIn { name, folder } => self.move_in(name, folder).await?,
-            BuildingOrder::CloseDoor(id) => self.close_door(&id).await?,
+            BuildingOrder::MoveIn { name, folder } => self.move_in(name, folder)?,
+            BuildingOrder::CloseDoor(id) => self.close_door(&id)?,
             BuildingOrder::Reopen(id) => {
                 let floor = self.file.floors.iter_mut().find(|f| f.id == id && f.closed);
                 if let Some(f) = floor {
                     f.closed = false;
-                    self.start_room(&id).await;
+                    self.start_room(&id);
                     self.file.last = Some(id);
                     self.save();
                 }
             }
             BuildingOrder::GoTo(id) => {
                 if self.is_open(&id) {
-                    if !self.rooms.contains_key(&id) {
-                        self.start_room(&id).await;
-                    }
+                    self.start_room(&id);
                     self.file.last = Some(id);
                     self.save();
                 }
@@ -363,7 +381,7 @@ impl Building {
         Ok(())
     }
 
-    async fn move_in(&mut self, name: String, folder: PathBuf) -> Result<(), Refused> {
+    fn move_in(&mut self, name: String, folder: PathBuf) -> Result<(), Refused> {
         if !folder.is_dir() {
             return Err(Refused::FolderMissing);
         }
@@ -372,6 +390,9 @@ impl Building {
             let Ok(c) = self.company_file(&f.id) else {
                 continue;
             };
+            if c.folder.as_os_str().is_empty() {
+                continue;
+            }
             let other = same_form(&c.folder);
             if mine.starts_with(&other) || other.starts_with(&mine) {
                 return Err(Refused::FolderInUse);
@@ -397,25 +418,31 @@ impl Building {
             return Ok(());
         }
         self.save();
-        self.start_room(&id).await;
+        self.start_room(&id);
         Ok(())
     }
 
-    async fn close_door(&mut self, id: &FloorId) -> Result<(), Refused> {
+    fn close_door(&mut self, id: &FloorId) -> Result<(), Refused> {
         if !self.is_open(id) {
             return Ok(());
         }
-        if let Some(room) = self.rooms.get_mut(id) {
-            if room.company.is_busy() {
-                return Err(Refused::SomeoneIsWorking);
-            }
-            room.company.close().await;
-            self.names.insert(id.clone(), room.company.counts().name);
+        if self.rooms.get(id).is_some_and(|r| r.company.is_busy()) {
+            return Err(Refused::SomeoneIsWorking);
         }
-        self.rooms.remove(id);
+        let leaving = self.rooms.remove(id).map(|room| {
+            self.names.insert(id.clone(), room.company.counts().name);
+            room.company.close()
+        });
+        self.opening.remove(id);
         self.broken.remove(id);
-        // 끄지 못해도 직원은 이미 퇴근했음. 다시 열 때 그 세션을 그대로 씀
-        let _ = self.sessions.stop(&id.session()).await;
+        let (sessions, session) = (self.sessions.clone(), id.session());
+        self.at_door(id, async move {
+            if let Some(l) = leaving {
+                l.await;
+            }
+            // 끄지 못해도 직원은 이미 퇴근했음. 다시 열 때 그 세션을 그대로 씀
+            let _ = sessions.stop(&session).await;
+        });
         if let Some(f) = self.file.floors.iter_mut().find(|f| f.id == *id) {
             f.closed = true;
         }
@@ -453,11 +480,20 @@ impl Building {
             }
             return;
         };
+        if let Event::Opened(started) = event {
+            // 여는 사이에 문을 닫았으면 버림
+            if self.opening.get(&id) == Some(&opened) {
+                self.opening.remove(&id);
+                self.open_room(&id, opened, started).await;
+            }
+            return;
+        }
         let room = self.rooms.get_mut(&id).filter(|r| r.opened == opened);
         if let Some(r) = room {
             match event {
                 Event::Core(e) => r.company.on_core(e).await,
                 Event::Hook(i) => r.company.on_hook(i).await,
+                Event::Opened(_) => {}
             }
         }
     }
@@ -485,6 +521,7 @@ impl Building {
                 working: counts.working,
                 staff: counts.staff,
                 broken: self.broken.get(&f.id).cloned(),
+                opening: self.opening.contains_key(&f.id),
             }
         });
         let here = self.file.last.as_ref().and_then(|id| {

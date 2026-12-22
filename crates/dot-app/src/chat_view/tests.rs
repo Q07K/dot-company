@@ -4,6 +4,7 @@ use dot_core::{
     claude::{Ask, Change, Hook},
     company::{Unsent, Why},
     employee::{Employee, EmployeeId},
+    wire::{Frame, Kind, read_frame},
 };
 use eframe::egui::{Event, ImeEvent, Key, Modifiers, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -44,6 +45,7 @@ struct S {
     desk: Desk,
     talk: Talk,
     done: Vec<ChatAction>,
+    screen: Option<ToolScreen>,
 }
 
 type H = Harness<'static, S>;
@@ -53,6 +55,7 @@ fn show(desk: Desk) -> H {
         desk,
         talk: Talk::default(),
         done: vec![],
+        screen: None,
     };
     let mut h = Harness::builder()
         .with_size([700.0, 600.0])
@@ -60,7 +63,7 @@ fn show(desk: Desk) -> H {
         .with_context_setup(crate::theme::set)
         .build_ui_state(
             |ui, s: &mut S| {
-                let a = chat(ui, &s.desk, &mut s.talk, None);
+                let a = chat(ui, &s.desk, &mut s.talk, s.screen.as_mut());
                 if a != ChatAction::None {
                     s.done.push(a);
                 }
@@ -315,4 +318,172 @@ fn stopped_work_is_not_shown_as_going_on() {
     h.run_steps(2);
     assert!(h.query_by_label("하는 중: 쓰기 a.txt").is_none());
     h.get_by_label("쓰기 1번");
+}
+
+/// 가짜 core에 붙은 도구 화면. 받은 키를 볼 수 있음.
+struct FakeTerminal {
+    rt: tokio::runtime::Runtime,
+    io: tokio::io::DuplexStream,
+}
+
+impl FakeTerminal {
+    fn new() -> (Self, ToolScreen) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (io, screen) = rt.block_on(async {
+            let (ours, mut io) = tokio::io::duplex(64 * 1024);
+            let ours = tokio::spawn(async {
+                let herdr = dot_core::herdr::Herdr::connect(ours).await.unwrap();
+                herdr.attach("dot-ssuk", 80, 24).await.unwrap()
+            });
+            let mut hello = String::new();
+            BufReader::with_capacity(1, &mut io)
+                .read_line(&mut hello)
+                .await
+                .unwrap();
+            let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"version\":\"0.1.23\"}}\n";
+            io.write_all(reply).await.unwrap();
+            let q = read_frame(&mut io).await.unwrap();
+            let q: serde_json::Value = serde_json::from_slice(&q.body).unwrap();
+            let v = serde_json::json!({"jsonrpc": "2.0", "id": q["id"], "result": {"channel": 5}});
+            let body = v.to_string().into_bytes();
+            let f = Frame {
+                channel: 0,
+                kind: Kind::Data,
+                body,
+            };
+            io.write_all(&f.encode()).await.unwrap();
+            (io, ours.await.unwrap())
+        });
+        (Self { rt, io }, ToolScreen::new(screen, 80, 24))
+    }
+
+    fn keys(&mut self) -> Vec<u8> {
+        let wait = std::time::Duration::from_millis(100);
+        let io = &mut self.io;
+        self.rt.block_on(async {
+            let mut got = vec![];
+            while let Ok(Ok(f)) = tokio::time::timeout(wait, read_frame(io)).await {
+                if f.kind == Kind::Data {
+                    got.extend(f.body);
+                }
+            }
+            got
+        })
+    }
+}
+
+#[test]
+fn screen_that_opens_by_itself_does_not_take_the_keyboard() {
+    for why in [Why::FirstStart, Why::NoButtons, Why::Command] {
+        let mut h = show(desk(&[]));
+        type_in(&mut h, "테스트 고쳐");
+        // 쓰는 중에 도구가 묻는 화면이 열림
+        let (mut terminal, screen) = FakeTerminal::new();
+        h.state_mut().desk.screen = ScreenWish::Open { why };
+        h.state_mut().screen = Some(screen);
+        h.run_steps(3);
+        h.event(Event::Text(" 줘".into()));
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(terminal.keys(), b"", "{why:?}");
+        let said = ChatAction::Say("테스트 고쳐 줘".into());
+        assert_eq!(h.state().done, [said], "{why:?}");
+    }
+}
+
+#[test]
+fn screen_opened_by_person_takes_the_keyboard() {
+    let mut h = show(desk(&[]));
+    let (mut terminal, screen) = FakeTerminal::new();
+    h.state_mut().desk.screen = ScreenWish::Open { why: Why::Asked };
+    h.state_mut().screen = Some(screen);
+    h.run_steps(3);
+    h.event(Event::Text("a".into()));
+    h.run_steps(2);
+    assert_eq!(terminal.keys(), b"a");
+}
+
+#[test]
+fn enter_works_after_leaving_a_half_made_letter() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "안녕");
+    h.event(preedit("해"));
+    h.run_steps(1);
+    h.get_by_label("보내기").click();
+    h.run_steps(3);
+    h.state_mut().done.clear();
+    type_in(&mut h, "ok");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().done, [ChatAction::Say("ok".into())]);
+}
+
+#[test]
+fn working_employee_is_not_sent_home_by_one_click() {
+    let mut d = desk(&[]);
+    d.presence = Presence::Working { doing: None };
+    let mut h = show(d);
+    h.get_by_label("퇴근").click();
+    h.run_steps(3);
+    assert!(h.state().done.is_empty());
+    h.get_by_label("계속 일하기").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("퇴근시키기").is_none());
+    h.get_by_label("퇴근").click();
+    h.run_steps(3);
+    h.get_by_label("퇴근시키기").click();
+    h.run_steps(3);
+    assert_eq!(h.state().done, [ChatAction::ClockOut]);
+}
+
+#[test]
+fn denied_step_is_not_counted_as_done() {
+    let id = AskId(uuid::Uuid::new_v4());
+    let answer = Answered::Denied { message: None };
+    let started = Entry::Hook(Hook::ToolStarted {
+        id: "1".into(),
+        tool: "Edit".into(),
+        target: "calc.py".into(),
+    });
+    let mut d = desk(&[started, edit_request(id), Entry::Answered { id, answer }]);
+    d.presence = Presence::Working { doing: None };
+    let h = show(d);
+    h.get_by_label("거절함 1번");
+}
+
+/// 긴 글을 쓰겠다는 결재 요청.
+fn long_request(id: AskId, lines: usize) -> Entry {
+    let content: Vec<_> = (0..lines).map(|n| format!("줄 {n}")).collect();
+    Entry::Asked {
+        id,
+        ask: Ask {
+            tool: "Write".into(),
+            change: Change::Write {
+                file: "a.txt".into(),
+                content: content.join("\n"),
+            },
+        },
+    }
+}
+
+#[test]
+fn only_visible_lines_of_a_long_change_are_drawn() {
+    let id = AskId(uuid::Uuid::new_v4());
+    let mut h = show(desk(&[long_request(id, 3000)]));
+    h.run_steps(5);
+    let drawn = h.query_all_by_label_contains("+ 줄").count();
+    assert!((10..60).contains(&drawn), "{drawn}");
+}
+
+#[test]
+fn answered_change_is_folded() {
+    let id = AskId(uuid::Uuid::new_v4());
+    let answer = Answered::Allowed;
+    let mut h = show(desk(&[long_request(id, 5), Entry::Answered { id, answer }]));
+    assert_eq!(h.query_all_by_label_contains("+ 줄").count(), 0);
+    h.get_by_label("내용 보기").click();
+    h.run_steps(5);
+    assert_eq!(h.query_all_by_label_contains("+ 줄").count(), 5);
 }

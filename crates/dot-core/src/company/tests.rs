@@ -119,6 +119,10 @@ impl Bench {
     async fn restart(self, port: Option<u16>) -> Self {
         let Self { dir, c, .. } = self;
         drop(c);
+        // 훅 서버가 포트를 놓을 틈을 줌
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
         Self::on(dir, port).await
     }
 
@@ -626,4 +630,70 @@ async fn edit_company_is_saved_and_used() {
     let argv = b.argv();
     let role = std::fs::read_to_string(Path::new(&argv[4])).unwrap();
     assert!(role.contains("테스트를 먼저 쓸 것"));
+}
+
+#[tokio::test]
+async fn text_waits_until_the_employee_is_ready() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
+        .await;
+    // 폴더를 믿을지 묻는 화면일 수 있음. 글과 엔터가 그 답이 되면 안 됨
+    b.say("하나").await;
+    b.say("/compact").await;
+    assert!(b.core.sent.lock().unwrap().is_empty());
+    assert_eq!(b.desk().pending, ["하나"]);
+    b.status("idle").await;
+    b.settle().await;
+    b.settle().await;
+    assert_eq!(*b.core.sent.lock().unwrap(), ["하나", "/compact"]);
+}
+
+#[tokio::test]
+async fn waiting_text_comes_back_if_the_employee_never_starts() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
+        .await;
+    b.say("하나").await;
+    b.c.on_core(CoreEvent::Finished {
+        address: "t1".into(),
+    })
+    .await;
+    b.settle().await;
+    assert_eq!(b.unsent(), ["하나"]);
+    assert!(b.desk().pending.is_empty());
+    assert!(b.core.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn moved_port_is_remembered_after_another_restart() {
+    let b = Bench::with_ssuk().await;
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut b = b.restart(Some(busy.local_addr().unwrap().port())).await;
+    let snapshot = || CoreEvent::Snapshot(vec![terminal("dot-ssuk", Some("idle"))]);
+    b.c.on_core(snapshot()).await;
+    assert!(b.desk().needs_restart);
+    // 직원은 아직 옛 포트로 말하는데 앱만 다시 켬
+    let store = Store::open(b.dir.path().join("floor")).unwrap();
+    let port = store.load().unwrap().hook_port;
+    let mut b = b.restart(port).await;
+    assert!(!b.c.hooks.moved);
+    b.c.on_core(snapshot()).await;
+    assert!(b.desk().needs_restart);
+}
+
+#[tokio::test]
+async fn unsent_numbers_keep_growing_after_reopening() {
+    let mut b = Bench::new().await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    b.say("하나").await;
+    let first = b.desk().unsent[0].number;
+    let mut b = b.restart(None).await;
+    b.say("둘").await;
+    assert!(b.desk().unsent[0].number > first);
 }

@@ -23,6 +23,7 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
         working: 0,
         staff: 1,
         broken: None,
+        opening: false,
     };
     BuildingView {
         floors: vec![view(1, "도토리상점", 0), view(2, "밤나무", 3)],

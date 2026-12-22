@@ -868,6 +868,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "rfd",
+ "serde_json",
  "tempfile",
  "tokio",
  "uuid",

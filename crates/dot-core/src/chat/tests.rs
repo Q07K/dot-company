@@ -50,6 +50,7 @@ fn step(tool: &str, done: bool) -> Step {
         tool: tool.into(),
         target: "a.py".into(),
         done,
+        denied: false,
     }
 }
 fn talk(text: &str, done: bool) -> Item {
@@ -198,4 +199,18 @@ fn replay_gives_same_chat() {
         .collect();
     assert_eq!(chat(&again).items, chat(&entries).items);
     assert_eq!(chat(&entries).items.len(), 5);
+}
+
+#[test]
+fn denied_step_is_over() {
+    let id = AskId(uuid::Uuid::new_v4());
+    let answer = Answered::Denied { message: None };
+    let mut c = chat(&[prompt("고쳐 줘"), tool("1", "Read"), tool("2", "Bash")]);
+    c.apply(&asked(id));
+    c.apply(&Entry::Answered { id, answer });
+    let Item::Did { steps } = &c.items[1] else {
+        panic!()
+    };
+    let seen: Vec<_> = steps.iter().map(|s| (s.done, s.denied)).collect();
+    assert_eq!(seen, [(false, false), (true, true)]);
 }

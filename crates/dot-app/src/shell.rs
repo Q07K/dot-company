@@ -309,6 +309,10 @@ fn nobody(ui: &mut Ui, v: &BuildingView, out: &mut Vec<BuildingOrder>) {
             ui.label("왼쪽에서 회사를 들여 주세요");
             return;
         };
+        if f.opening {
+            ui.label("문을 여는 중이에요");
+            return;
+        }
         ui.label("이 층을 열지 못했어요");
         if let Some(why) = &f.broken {
             ui.add(Label::new(small(why).color(RED)).wrap());
@@ -325,6 +329,8 @@ fn floor_button(ui: &mut Ui, f: &FloorView, here: bool, out: &mut Vec<BuildingOr
         text += "  ·  문 닫음";
     } else if f.broken.is_some() {
         text += "  ·  열지 못함";
+    } else if f.opening {
+        text += "  ·  여는 중";
     } else if f.waiting > 0 {
         text += &format!("  ·  {}", f.waiting);
     }

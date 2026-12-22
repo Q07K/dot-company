@@ -280,3 +280,14 @@ fn outer_claude_session_is_not_passed_on() {
     let outside = ["PATH", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"];
     assert_eq!(left(&outside), outside);
 }
+
+#[tokio::test]
+async fn stuck_hc_is_given_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let hc = dir.path().join("hc.cmd");
+    std::fs::write(&hc, "@ping -n 4 127.0.0.1 >nul\r\n").unwrap();
+    let began = std::time::Instant::now();
+    let r = stop_session(&hc, "dot-test").await;
+    assert!(matches!(r, Err(HerdrError::Timeout)), "{r:?}");
+    assert!(began.elapsed() < Duration::from_secs(2));
+}

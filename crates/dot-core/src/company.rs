@@ -14,12 +14,18 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
-use tokio::sync::{
-    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    oneshot,
+use tokio::{
+    sync::{
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        oneshot,
+    },
+    task::JoinSet,
 };
 use uuid::Uuid;
 
@@ -290,7 +296,7 @@ impl Seat {
         }
     }
 
-    /// 도구가 끝내 받지 않은 말을 돌려줌. 보내는 중이거나 차례를 기다리는 말은 보내기가 실패하며 따로 돌아옴.
+    /// 도구가 끝내 받지 않은 말을 돌려줌. 보내는 중인 말과 그 뒤의 말은 보내기가 실패하며 따로 돌아옴.
     fn end(&mut self) -> Vec<String> {
         self.live = None;
         self.screen = ScreenWish::Closed;
@@ -298,7 +304,11 @@ impl Seat {
         let queued = self.sending.iter().chain(&self.outbox);
         let queued = queued.filter(|t| !is_command(t)).count();
         let taken = self.pending.len().saturating_sub(queued);
-        self.pending.drain(..taken).collect()
+        let mut left: Vec<_> = self.pending.drain(..taken).collect();
+        if self.sending.is_none() {
+            left.extend(self.outbox.drain(..));
+        }
+        left
     }
 
     fn presence(&self, core: CoreState) -> Presence {
@@ -374,7 +384,6 @@ pub struct Company {
     /// 앱을 켜고 첫 목록을 받았는지.
     met: bool,
     now: Instant,
-    unsent_count: u64,
     save_error: Option<String>,
     tx: UnboundedSender<Signal>,
     rx: UnboundedReceiver<Signal>,
@@ -400,7 +409,6 @@ impl Company {
             seats: HashMap::new(),
             met: false,
             now: Instant::now(),
-            unsent_count: 0,
             save_error: None,
             tx,
             rx,
@@ -484,10 +492,15 @@ impl Company {
 
     fn clock_in(&mut self, id: &EmployeeId) -> Result<(), Refused> {
         self.can_clock_in()?;
+        if self.seats.get(id).is_none_or(|s| s.live.is_some()) {
+            return Ok(());
+        }
+        let port = self.hooks.port;
+        self.change(id, |e| e.hook_port = Some(port));
         let Some(e) = self.file.employees.iter().find(|e| e.id == *id) else {
             return Ok(());
         };
-        let Some(seat) = self.seats.get_mut(id).filter(|s| s.live.is_none()) else {
+        let Some(seat) = self.seats.get_mut(id) else {
             return Ok(());
         };
         seat.failed = None;
@@ -537,14 +550,19 @@ impl Company {
         });
     }
 
-    /// 모두 퇴근시키고 끝날 때까지 기다림.
-    pub async fn close(&mut self) {
-        for (id, seat) in &mut self.seats {
-            if let Some(live) = &mut seat.live {
-                live.leaving = true;
+    /// 모두 퇴근시키고 끝날 때까지 기다리는 일. 다른 층을 붙잡지 않게 따로 돌릴 것을 돌려줌.
+    pub fn close(&self) -> impl Future<Output = ()> + Send + use<> {
+        let here = self.seats.iter().filter(|(_, s)| s.live.is_some());
+        let names: Vec<_> = here.map(|(id, _)| id.terminal_name()).collect();
+        let core = self.core.clone();
+        async move {
+            let mut all = JoinSet::new();
+            for name in names {
+                let core = core.clone();
                 // 이미 끝났으면 오류가 오지만 바라던 상태임
-                let _ = self.core.kill(&id.terminal_name()).await;
+                all.spawn(async move { core.kill(&name).await });
             }
+            while all.join_next().await.is_some() {}
         }
     }
 
@@ -574,10 +592,6 @@ impl Company {
             return self.not_sent(id, text, "아직 출근하지 않았어요".into());
         }
         if is_command(&text) {
-            let first = text.split_whitespace().next();
-            if !matches!(first, Some("/compact" | "/clear")) {
-                seat.open(Why::Command);
-            }
             self.record(id, Entry::Command { text: text.clone() });
         } else {
             seat.pending.push(text.clone());
@@ -592,9 +606,19 @@ impl Company {
         let Some(seat) = self.seats.get_mut(id).filter(|s| s.sending.is_none()) else {
             return;
         };
+        // 상태를 말하기 전에는 폴더를 믿을지 묻는 화면일 수 있음. 글과 엔터가 그 답이 되면 안 됨
+        if seat.live.as_ref().is_some_and(|l| !l.reported) {
+            return;
+        }
         let Some(text) = seat.outbox.pop_front() else {
             return;
         };
+        if is_command(&text) {
+            let first = text.split_whitespace().next();
+            if !matches!(first, Some("/compact" | "/clear")) {
+                seat.open(Why::Command);
+            }
+        }
         seat.sending = Some(text.clone());
         let (core, tx, who) = (self.core.clone(), self.tx.clone(), id.clone());
         tokio::spawn(async move {
@@ -609,8 +633,9 @@ impl Company {
     }
 
     fn not_sent(&mut self, id: &EmployeeId, text: String, why: String) {
-        self.unsent_count += 1;
-        let number = self.unsent_count;
+        // 층을 닫았다 다시 열어도 화면이 이미 되돌린 번호와 겹치지 않게 함
+        static COUNT: AtomicU64 = AtomicU64::new(1);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let Some(seat) = self.seats.get_mut(id) else {
             return;
         };
@@ -691,8 +716,10 @@ impl Company {
             }
             CoreEvent::Status { address, status } => {
                 let now = self.now;
-                if let Some((_, s)) = self.at(&address) {
+                if let Some((id, s)) = self.at(&address) {
                     s.set_status(status, now);
+                    let id = id.clone();
+                    self.send_next(&id);
                 }
             }
             CoreEvent::Finished { address } | CoreEvent::Removed { address } => {
@@ -710,7 +737,11 @@ impl Company {
     }
 
     fn seated(&mut self, id: &EmployeeId, t: &Terminal) {
-        let (now, moved, first) = (self.now, self.hooks.moved, !self.met);
+        let (now, first) = (self.now, !self.met);
+        // 포트를 적지 않던 때에 출근한 직원은 이번에 옮겼는지만 앎
+        let told = self.file.employees.iter().find(|e| e.id == *id);
+        let told = told.and_then(|e| e.hook_port);
+        let moved = told.map_or(self.hooks.moved, |p| p != self.hooks.port);
         let Some(seat) = self.seats.get_mut(id) else {
             return;
         };
@@ -720,7 +751,7 @@ impl Company {
         seat.failed = None;
         seat.set_status(t.status.clone(), now);
         if !reconnected {
-            return;
+            return self.send_next(id);
         }
         seat.needs_restart = moved;
         let noticed =

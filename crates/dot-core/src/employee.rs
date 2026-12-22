@@ -47,6 +47,9 @@ pub struct Employee {
     /// 한 번도 말하지 않은 대화는 이어 갈 수 없음.
     pub has_talked: bool,
     pub hook_token: String,
+    /// 마지막으로 출근할 때 알려 준 훅 포트.
+    #[serde(default)]
+    pub hook_port: Option<u16>,
 }
 
 impl Employee {
@@ -58,6 +61,7 @@ impl Employee {
             session: Uuid::new_v4(),
             has_talked: false,
             hook_token: Uuid::new_v4().simple().to_string(),
+            hook_port: None,
         }
     }
 }

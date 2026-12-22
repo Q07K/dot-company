@@ -43,6 +43,8 @@ pub struct Talk {
     /// 한글을 조합하는 중인지.
     composing: bool,
     older: usize,
+    /// 일하는 중에 퇴근을 눌러 다시 묻는 중.
+    leaving: bool,
 }
 
 impl Talk {
@@ -78,16 +80,18 @@ pub fn chat(
     let bar = Frame::new().inner_margin(Margin::symmetric(16, 12));
     Panel::top("chat header")
         .frame(bar.fill(PAPER))
-        .show(ui, |ui| header(ui, desk, &mut action));
+        .show(ui, |ui| header(ui, desk, talk, &mut action));
     Panel::bottom("chat input")
         .frame(bar.fill(SHADE))
         .show(ui, |ui| input(ui, draft, desk, talk, &mut action));
     if let ScreenWish::Open { why } = desk.screen {
+        // 저절로 열린 화면이 키보드를 가져가면 채팅에 치던 엔터가 도구의 질문에 답하게 됨
+        let grab = matches!(why, Why::Asked | Why::Command) && talk.draft.is_empty();
         let tall = (ui.available_height() * 0.6).max(160.0);
         Panel::bottom("tool screen")
             .exact_size(tall)
             .frame(bar.fill(SHADE))
-            .show(ui, |ui| tool(ui, why, screen, &mut action));
+            .show(ui, |ui| tool(ui, why, grab, screen, &mut action));
     }
     Frame::new()
         .fill(PAPER)
@@ -112,7 +116,11 @@ pub fn presence(p: &Presence) -> (&'static str, eframe::egui::Color32) {
     }
 }
 
-fn header(ui: &mut Ui, desk: &Desk, action: &mut ChatAction) {
+fn header(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
+    let losing = matches!(
+        desk.presence,
+        Presence::Starting | Presence::Working { .. } | Presence::Waiting
+    );
     ui.horizontal(|ui| {
         ui.label(&desk.employee.name);
         let (word, color) = presence(&desk.presence);
@@ -123,7 +131,11 @@ fn header(ui: &mut Ui, desk: &Desk, action: &mut ChatAction) {
                 return;
             }
             if theme::button(ui, "퇴근", CARD).clicked() {
-                *action = ChatAction::ClockOut;
+                if losing {
+                    talk.leaving = true;
+                } else {
+                    *action = ChatAction::ClockOut;
+                }
             }
             let closed = desk.screen == ScreenWish::Closed;
             if closed && theme::button(ui, "도구 화면", CARD).clicked() {
@@ -131,6 +143,19 @@ fn header(ui: &mut Ui, desk: &Desk, action: &mut ChatAction) {
             }
         });
     });
+    talk.leaving &= losing;
+    if talk.leaving {
+        ui.horizontal(|ui| {
+            ui.label(small("지금 퇴근하면 하던 일이 중간에 끊겨요").color(RED));
+            if theme::button(ui, "퇴근시키기", RED).clicked() {
+                talk.leaving = false;
+                *action = ChatAction::ClockOut;
+            }
+            if theme::button(ui, "계속 일하기", CARD).clicked() {
+                talk.leaving = false;
+            }
+        });
+    }
     if desk.needs_restart {
         let text =
             "앱이 새 자리에서 켜져 이 직원의 말을 받지 못해요. 퇴근했다가 다시 출근하면 이어져요";
@@ -138,7 +163,13 @@ fn header(ui: &mut Ui, desk: &Desk, action: &mut ChatAction) {
     }
 }
 
-fn tool(ui: &mut Ui, why: Why, screen: Option<&mut ToolScreen>, action: &mut ChatAction) {
+fn tool(
+    ui: &mut Ui,
+    why: Why,
+    grab: bool,
+    screen: Option<&mut ToolScreen>,
+    action: &mut ChatAction,
+) {
     let text = match why {
         Why::Asked => "도구 화면",
         Why::Command => "명령이 연 화면이에요. 다 고르면 닫아 주세요",
@@ -154,7 +185,7 @@ fn tool(ui: &mut Ui, why: Why, screen: Option<&mut ToolScreen>, action: &mut Cha
         });
     });
     match screen {
-        Some(s) => s.ui(ui),
+        Some(s) => s.ui(ui, grab),
         None => {
             ui.label(small("화면을 여는 중이에요").color(MUTED));
         }
@@ -190,7 +221,11 @@ fn items(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
             for text in &desk.pending {
                 bubble(ui, text, true);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    ui.label(small("보냈어요. 직원이 곧 읽어요").color(MUTED));
+                    let word = match desk.presence {
+                        Presence::Starting => "출근하면 전할게요",
+                        _ => "보냈어요. 직원이 곧 읽어요",
+                    };
+                    ui.label(small(word).color(MUTED));
                 });
             }
             ui.add_space(8.0);
@@ -271,7 +306,8 @@ fn did(ui: &mut Ui, steps: &[Step], now: bool) {
     });
     if on {
         for s in steps {
-            let text = format!("    {} · {}", verb(&s.tool), s.target);
+            let end = if s.denied { " · 거절함" } else { "" };
+            let text = format!("    {} · {}{end}", verb(&s.tool), s.target);
             ui.add(Label::new(small(text).color(MUTED)).wrap());
         }
     }
@@ -296,7 +332,7 @@ fn summary(steps: &[Step], now: bool) -> String {
     }
     let mut counts: Vec<(&str, usize)> = vec![];
     for s in steps {
-        let v = verb(&s.tool);
+        let v = if s.denied { "거절함" } else { verb(&s.tool) };
         match counts.iter_mut().find(|(w, _)| *w == v) {
             Some((_, n)) => *n += 1,
             None => counts.push((v, 1)),
@@ -330,7 +366,10 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
     if let Some(why) = &talk.trouble {
         ui.add(Label::new(small(why).color(RED)).wrap());
     }
-    let enter = ui.memory(|m| m.has_focus(id)) && take_enter(ui, &mut talk.composing);
+    let here = ui.memory(|m| m.has_focus(id));
+    // 다른 곳을 누르면 조합이 끝났다는 이벤트가 이 칸에 오지 않음
+    talk.composing &= here;
+    let enter = here && take_enter(ui, &mut talk.composing);
     let mut send = enter;
     ui.horizontal(|ui| {
         const SEND: f32 = 76.0;

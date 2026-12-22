@@ -12,6 +12,7 @@ fn ssuk() -> Employee {
         session: SESSION.parse().unwrap(),
         has_talked: false,
         hook_token: "열쇠아님-abc123".into(),
+        hook_port: None,
     }
 }
 
@@ -88,6 +89,7 @@ fn settings_point_to_this_employee() {
         "MessageDisplay",
         "PermissionRequest",
         "PostToolUse",
+        "PostToolUseFailure",
         "PreToolUse",
         "Stop",
         "UserPromptSubmit",
@@ -204,6 +206,10 @@ fn reads_talk_and_steps() {
     );
     assert_eq!(
         hook("PostToolUse", json!({"tool_use_id": "u1"})),
+        Hook::ToolFinished { id: "u1".into() }
+    );
+    assert_eq!(
+        hook("PostToolUseFailure", json!({"tool_use_id": "u1"})),
         Hook::ToolFinished { id: "u1".into() }
     );
     assert_eq!(

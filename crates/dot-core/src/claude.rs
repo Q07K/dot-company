@@ -13,10 +13,11 @@ use uuid::Uuid;
 const ASK_SECONDS: u32 = 24 * 60 * 60;
 /// 나머지 훅은 바로 답함. 앱이 꺼져 있어도 직원이 오래 멈추지 않게 짧게 둠.
 const HOOK_SECONDS: u32 = 5;
-const EVENTS: [&str; 6] = [
+const EVENTS: [&str; 7] = [
     "MessageDisplay",
     "PreToolUse",
     "PostToolUse",
+    "PostToolUseFailure",
     "PermissionRequest",
     "UserPromptSubmit",
     "Stop",
@@ -180,7 +181,7 @@ pub fn parse_hook(body: &[u8]) -> Result<HookCall, serde_json::Error> {
             tool: text("tool_name"),
             target: target(input),
         },
-        "PostToolUse" => Hook::ToolFinished {
+        "PostToolUse" | "PostToolUseFailure" => Hook::ToolFinished {
             id: text("tool_use_id"),
         },
         "PermissionRequest" => {
@@ -197,6 +198,19 @@ pub fn parse_hook(body: &[u8]) -> Result<HookCall, serde_json::Error> {
         session: raw.session_id,
         hook,
     })
+}
+
+impl Ask {
+    /// 같은 일의 `Hook::ToolStarted`에 담긴 대상. 모르면 None.
+    pub fn target(&self) -> Option<&str> {
+        match &self.change {
+            Change::Edit { file, .. } | Change::Write { file, .. } => {
+                file.rsplit(['/', '\\']).next()
+            }
+            Change::Command { command, .. } => command.lines().next(),
+            Change::Other { .. } | Change::NeedsToolScreen => None,
+        }
+    }
 }
 
 /// 채팅에 한 줄로 보일 대상: 파일 이름이나 명령 첫 줄.

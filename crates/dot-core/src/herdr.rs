@@ -117,6 +117,9 @@ pub fn find_hc() -> Option<PathBuf> {
     })
 }
 
+/// 세션을 켜고 끄는 데는 보통 1초도 걸리지 않음.
+const HC_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 20_000 });
+
 /// Claude Code 안에서 앱을 켰을 때 직원에게 넘기지 않을 환경 변수 이름.
 /// 넘기면 직원의 Claude Code가 안쪽 대화로 여겨 상태를 알리지 않음. 로그인과 설정 폴더는 넘김.
 fn outer_claude(names: impl Iterator<Item = String>) -> Vec<String> {
@@ -139,8 +142,11 @@ async fn hc_server(hc: &Path, session: &str, verb: &str) -> Result<(), HerdrErro
         .args(["server", verb])
         .env("HC_SESSION", session)
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .await?;
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(HC_LIMIT, out)
+        .await
+        .map_err(|_| HerdrError::Timeout)??;
     if out.status.success() {
         return Ok(());
     }
