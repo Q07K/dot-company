@@ -2,7 +2,7 @@
 type: architecture
 status: 사용 중
 created: 2026-12-22
-related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design/herdr-core-api.md]
+related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design/herdr-core-api.md, shared/design/meeting.md]
 ---
 
 # 시스템 개요
@@ -20,13 +20,15 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 | `claude.rs` | Claude Code 실행 인자, 훅 설정 파일, 훅 내용 읽기 |
 | `hooks.rs` | 훅을 받는 서버. `127.0.0.1`에만 열고 직원마다 열쇠가 다름 |
 | `chat.rs` | 훅을 채팅 항목으로 바꿈 |
-| `store.rs` | 회사와 채팅을 파일로 저장 |
+| `meeting.rs` | 회의 하나. 차례, 동의, 보고서 읽기. 직원과 통신하지 않음 |
+| `store.rs` | 회사, 채팅, 회의를 파일로 저장 |
 | `crates/dot-app` | 화면 |
 | `worker.rs` | 건물을 다른 스레드에서 돌리고 바뀐 모습만 화면에 넘김 |
 | `shell.rs` | 화면 배치: 위 띠, 층, 오른쪽 칸, 대화 상자 |
 | `office_view.rs`, `art.rs` | 사무실과 그 안의 직원, 픽셀 그림 |
 | `theme.rs` | 색, 글꼴, 공통 부품. 약속은 `shared/conventions/screen-parts.md` |
 | `chat_view.rs`, `approval_card.rs` | 채팅, 결재 요청 칸 |
+| `room_view.rs` | 회의실: 소집, 회의, 검토 보고서 |
 | `tool_screen.rs`, `keys.rs` | 도구 화면 그리기, 키 입력 보내기 |
 
 ## 흐름
@@ -34,6 +36,8 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 - 말 보내기: 채팅 → `Building` → `Company` → herdr-core의 `terminal.send` → Claude Code
 - 답 받기: Claude Code → 훅 서버 → `Company` → 채팅 → 화면
 - 결재: 훅이 답을 기다림 → 결재 요청 칸 → 사람이 누름 → 훅의 답으로 돌려줌. 답이 없으면 Claude Code가 계속 기다림
+- 회의: `Company`가 `Meeting`에서 다음 차례를 받아 직원에게 보냄 → 답이 끝나면(Stop 훅) 회의에 넣음 → 다음 차례
+- 결재를 기다리는 직원에게 보낸 말은 붙들어 뒀다가 답한 뒤에 보냄: `shared/issues/text-answers-approval.md`
 - 상태: Claude Code → herdr-core 이벤트 → 직원 상태
 - 층 열고 닫기: 층마다 뒤에서 차례대로 함. 한 층이 느려도 다른 층은 기다리지 않음
 - 도구 화면: herdr-core의 `terminal.attach` → 화면. 보고 있는 직원만 붙음

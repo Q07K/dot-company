@@ -225,3 +225,19 @@ fn unknown_event_is_other() {
     assert_eq!(hook("SomethingNew", json!({"x": 1})), Hook::Other);
     assert!(parse_hook(b"not json").is_err());
 }
+
+#[test]
+fn pasted_prompt_loses_its_wrapping() {
+    let prompt = |text: &str| match hook("UserPromptSubmit", json!({"prompt": text})) {
+        Hook::Prompt { text } => text,
+        other => panic!("{other:?}"),
+    };
+    let long = "[dot-company 회의 1-1] 가\n\n- 나";
+    let wrapped =
+        format!("\n\n<pasted_content id=\"b4e4\">\n{long}\n</pasted_content id=\"b4e4\">\n");
+    assert_eq!(prompt(&wrapped), long);
+    // 일부만 붙여 넣은 글은 그대로 둠
+    let part = format!("이거 봐{wrapped}");
+    assert_eq!(prompt(&part), part);
+    assert_eq!(prompt("그냥 한 말"), "그냥 한 말");
+}

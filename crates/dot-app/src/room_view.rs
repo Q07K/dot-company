@@ -30,6 +30,9 @@ pub enum RoomAction {
     Leave,
 }
 
+/// 회의실 그림을 정하는 것: 너비, 얼굴, 말하는 사람.
+type Picture = (i32, Vec<usize>, Option<usize>);
+
 /// 한 층의 회의실에서 쓰던 것.
 pub struct Room {
     pub open: bool,
@@ -44,7 +47,7 @@ pub struct Room {
     ending: bool,
     /// 보고서에서 오간 말도 봄.
     lines: bool,
-    picture: Option<((i32, Vec<usize>, Option<usize>), TextureHandle)>,
+    picture: Option<(Picture, TextureHandle)>,
 }
 
 impl Default for Room {

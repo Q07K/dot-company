@@ -282,7 +282,7 @@ fn announcement_is_sent_once() {
     h.run_steps(3);
     let order = Order::Announce {
         text: "오늘은 커밋하지 마세요".into(),
-        later: true,
+        later: false,
     };
     assert_eq!(h.state().done, [BuildingOrder::On(floor(1), order)]);
     assert!(h.query_by_label("공지하기").is_none());
@@ -293,11 +293,11 @@ fn announcement_says_when_absent_staff_will_not_hear_it() {
     let mut h = show(busy_company());
     h.get_by_label("전체 공지").click();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("출근할 때 받아요").is_some());
-    h.get_by_label("다음에 출근하는 직원에게도 알리기").click();
-    h.run_steps(3);
     assert!(h.query_by_label_contains("출근할 때 받아요").is_none());
     assert!(h.query_by_label("퇴근한 직원 1명은 받지 못해요").is_some());
+    h.get_by_label("다음에 출근하는 직원에게도 알리기").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("출근할 때 받아요").is_some());
 }
 
 #[test]
@@ -569,7 +569,13 @@ pub(super) fn rooms() -> Vec<(&'static str, Harness<'static, S>)> {
         h.run_steps(5);
         h
     };
+    // 넓은 창에서 회의 중인 사무실
+    let mut office = show(with_meeting(&SAYS[..3]));
+    office.set_size([1600.0, 900.0].into());
+    office.state_mut().shell.chosen.clear();
+    office.run_steps(5);
     vec![
+        ("room-office", office),
         ("room-call", enter(busy_company())),
         ("room-talk", enter(with_meeting(&SAYS[..3]))),
         ("room-report", enter(with_meeting(&SAYS))),
@@ -585,7 +591,7 @@ fn chair(h: &Harness<'static, S>) -> Order {
 
 #[test]
 fn calling_a_meeting_sends_topic_and_people() {
-    let mut h = rooms().remove(0).1;
+    let mut h = rooms().remove(1).1;
     h.set_size([1000.0, 1000.0].into());
     h.run_steps(3);
     h.get_by_role_and_label(Role::MultilineTextInput, "전달할 내용")
@@ -613,7 +619,7 @@ fn calling_a_meeting_sends_topic_and_people() {
 
 #[test]
 fn opinion_goes_to_the_meeting() {
-    let mut h = rooms().remove(1).1;
+    let mut h = rooms().remove(2).1;
     assert!(h.query_by_label_contains("보리 직원 차례예요").is_some());
     h.get_by_role(Role::MultilineTextInput).focus();
     h.run_steps(2);
@@ -627,7 +633,7 @@ fn opinion_goes_to_the_meeting() {
 
 #[test]
 fn ending_without_a_report_asks_first() {
-    let mut h = rooms().remove(1).1;
+    let mut h = rooms().remove(2).1;
     h.get_by_label("회의 끝내기").click();
     h.run_steps(3);
     assert!(h.state().done.is_empty());

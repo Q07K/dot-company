@@ -346,9 +346,9 @@ const REPORT: &str = "\
 - 파일로 만들지 말고 답으로 쓰세요.
 - 회의에서 나온 말만 쓰세요. 의견이 갈렸으면 합치지 말고 누가 무엇을 말했는지 쓰세요.
 - 확인하지 않은 것은 확인하지 않았다고 쓰세요.
-- 아래 제목을 그대로 두고 순서대로 채우세요. 쓸 것이 없으면 \"없음\"이라고 쓰세요.
+- 첫 줄에는 # 뒤에 결론을 한 문장으로 쓰세요. ## 제목은 그대로 두고 순서대로 채우세요. 쓸 것이 없으면 \"없음\"이라고 쓰세요.
 
-# 결론 한 줄
+# (결론 한 문장)
 
 ## 검토 결과
 
@@ -395,6 +395,13 @@ pub struct Report {
     pub rest: String,
 }
 
+/// 제목에서 틀의 글을 뺌.
+fn written(head: &str) -> &str {
+    let forms = ["(결론 한 문장)", "결론 한 문장", "결론 한 줄"];
+    let left = forms.iter().find_map(|f| head.strip_prefix(f));
+    left.map_or(head, |l| l.trim_start_matches([':', '-', ' ']))
+}
+
 impl Report {
     pub fn parse(text: &str) -> Report {
         let mut r = Report {
@@ -403,6 +410,7 @@ impl Report {
             rest: String::new(),
         };
         let mut at = None;
+        let mut blank = false;
         for line in text.lines() {
             let head = line.trim_start_matches('#').trim();
             let is_head = line.starts_with('#');
@@ -412,7 +420,14 @@ impl Report {
                 continue;
             }
             if is_head && at.is_none() && r.title.is_empty() {
-                r.title = head.into();
+                r.title = written(head).into();
+                blank = r.title.is_empty();
+                continue;
+            }
+            // 틀의 제목을 그대로 두고 결론을 다음 줄에 쓴 것
+            if blank && at.is_none() && !line.trim().is_empty() {
+                r.title = line.trim().into();
+                blank = false;
                 continue;
             }
             let part = match at {

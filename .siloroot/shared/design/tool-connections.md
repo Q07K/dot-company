@@ -2,7 +2,7 @@
 type: design
 status: 제안
 created: 2026-12-22
-related: [shared/design/employee-management.md, shared/design/herdr-core-api.md, shared/requirements/first-version.md, shared/issues/sh-not-on-path.md]
+related: [shared/design/local-models.md, shared/design/employee-management.md, shared/design/herdr-core-api.md, shared/requirements/first-version.md, shared/issues/sh-not-on-path.md]
 tags: [도구, herdr]
 ---
 
@@ -58,6 +58,7 @@ tags: [도구, herdr]
 - 로그인이 안 된 도구는 채용 화면에서 고를 수 없음. 이미 있는 직원은 "로그인 대기"로 보임
 - 모델과 결재 기준은 기본으로 도구에 정해 둔 사용자의 설정을 따름
 - 업데이트는 방법만 보여 줌. 실행은 사람이 함
+- 내가 띄운 모델을 쓰는 방법은 `shared/design/local-models.md`에 있음
 - 목록에 없는 도구는 실행 명령을 적어 연결함. 상태를 보고하지 않으면 "상태 모름"으로 보임
 
 ## 도구마다 다른 점 (기술 시험)

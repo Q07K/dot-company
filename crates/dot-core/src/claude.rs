@@ -168,7 +168,7 @@ pub fn parse_hook(body: &[u8]) -> Result<HookCall, serde_json::Error> {
     let input = raw.rest.get("tool_input").unwrap_or(&Value::Null);
     let hook = match raw.hook_event_name.as_str() {
         "UserPromptSubmit" => Hook::Prompt {
-            text: text("prompt"),
+            text: unpasted(&text("prompt")).into(),
         },
         "MessageDisplay" => Hook::Said {
             message_id: text("message_id"),
@@ -276,6 +276,20 @@ fn command(v: &Value) -> Option<Change> {
         command: v["command"].as_str()?.into(),
         why: v["description"].as_str().map(Into::into),
     })
+}
+
+/// 긴 글은 Claude Code가 붙여 넣은 글로 보고 앞뒤를 감쌈. 글 전체가 감싸였을 때만 벗김.
+fn unpasted(text: &str) -> &str {
+    let inside = || {
+        let (id, rest) = text
+            .trim()
+            .strip_prefix("<pasted_content id=\"")?
+            .split_once("\">")?;
+        let (body, end) = rest.rsplit_once("</pasted_content")?;
+        let whole = end == format!(" id=\"{id}\">") || end == ">";
+        whole.then(|| body.trim_matches('\n'))
+    };
+    inside().unwrap_or(text)
 }
 
 #[cfg(test)]

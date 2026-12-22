@@ -173,3 +173,14 @@ fn saved_meeting_comes_back() {
     assert_eq!(back, m);
     assert_eq!(back.give().unwrap().0, id("pat"));
 }
+
+#[test]
+fn report_title_is_never_the_blank_form() {
+    let r = Report::parse("# 결론 한 줄\n\n파일로 저장한다\n자세한 말\n## 검토 결과\n- 하나");
+    assert_eq!(
+        (r.title.as_str(), r.rest.as_str()),
+        ("파일로 저장한다", "자세한 말")
+    );
+    let r = Report::parse("# 결론 한 줄: 파일로 저장한다\n## 검토 결과\n- 하나");
+    assert_eq!((r.title.as_str(), r.rest.as_str()), ("파일로 저장한다", ""));
+}

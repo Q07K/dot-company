@@ -208,7 +208,7 @@ impl Shell {
                         self.announce = Some(Announce {
                             floor: floor.clone(),
                             text: String::new(),
-                            later: true,
+                            later: false,
                         });
                     }
                     if let Some((floor, _)) = v.here.as_ref().filter(|(_, v)| !v.desks.is_empty())
