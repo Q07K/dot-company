@@ -180,8 +180,12 @@ fn items(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
                 let text = format!("{} 자리예요. 맡길 일을 적어 주세요", desk.employee.name);
                 ui.label(small(text).color(MUTED));
             }
+            // 마지막 말 뒤의 일만 하는 중일 수 있음
+            let busy = matches!(desk.presence, Presence::Working { .. } | Presence::Waiting);
+            let mine = |i: &Item| matches!(i, Item::Me { .. });
+            let latest = all.iter().rposition(mine).unwrap_or(0);
             for (n, item) in all.iter().enumerate().skip(skip) {
-                ui.push_id(n, |ui| one(ui, item, talk, action));
+                ui.push_id(n, |ui| one(ui, item, busy && n >= latest, talk, action));
             }
             for text in &desk.pending {
                 bubble(ui, text, true);
@@ -193,7 +197,7 @@ fn items(ui: &mut Ui, desk: &Desk, talk: &mut Talk, action: &mut ChatAction) {
         });
 }
 
-fn one(ui: &mut Ui, item: &Item, talk: &mut Talk, action: &mut ChatAction) {
+fn one(ui: &mut Ui, item: &Item, now: bool, talk: &mut Talk, action: &mut ChatAction) {
     match item {
         Item::Me { text } | Item::Command { text } => bubble(ui, text, true),
         Item::Said { text, done } => {
@@ -202,7 +206,7 @@ fn one(ui: &mut Ui, item: &Item, talk: &mut Talk, action: &mut ChatAction) {
                 ui.label(small("말하는 중…").color(MUTED));
             }
         }
-        Item::Did { steps } => did(ui, steps),
+        Item::Did { steps } => did(ui, steps, now),
         Item::Notice { text } => {
             ui.add(Label::new(small(text).color(MUTED)).wrap());
         }
@@ -253,12 +257,12 @@ fn bubble(ui: &mut Ui, text: &str, mine: bool) {
     });
 }
 
-fn did(ui: &mut Ui, steps: &[Step]) {
+fn did(ui: &mut Ui, steps: &[Step], now: bool) {
     let open = ui.scope_id().with("steps");
     let mut on = ui.data(|d| d.get_temp::<bool>(open)).unwrap_or(false);
     ui.horizontal(|ui| {
         ui.label(small("■").color(YELLOW));
-        ui.label(small(summary(steps)).color(MUTED));
+        ui.label(small(summary(steps, now)).color(MUTED));
         let word = if on { "접기" } else { "자세히" };
         if ui.link(small(word).color(MUTED)).clicked() {
             on = !on;
@@ -286,8 +290,8 @@ fn verb(tool: &str) -> &str {
 }
 
 /// 하는 중이면 지금 하는 일, 끝났으면 무엇을 몇 번 했는지.
-fn summary(steps: &[Step]) -> String {
-    if let Some(s) = steps.iter().rev().find(|s| !s.done) {
+fn summary(steps: &[Step], now: bool) -> String {
+    if let Some(s) = steps.iter().rev().find(|s| now && !s.done) {
         return format!("하는 중: {} {}", verb(&s.tool), s.target);
     }
     let mut counts: Vec<(&str, usize)> = vec![];

@@ -112,6 +112,7 @@ fn lines(ui: &mut Ui, id: AskId, all: &[(char, String)]) {
     ScrollArea::vertical()
         .id_salt(("change", id.0))
         .max_height(TALLEST)
+        .min_scrolled_height(TALLEST)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for (mark, text) in all {

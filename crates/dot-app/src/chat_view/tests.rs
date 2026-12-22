@@ -273,3 +273,45 @@ fn input_box_grows_with_the_text() {
     let four = room(&h);
     assert!(four > one + 45.0, "{one} {four}");
 }
+
+#[test]
+fn change_is_readable_before_allowing() {
+    let content: Vec<_> = (1..=12).map(|n| format!("줄 {n}")).collect();
+    let ask = Entry::Asked {
+        id: AskId(uuid::Uuid::new_v4()),
+        ask: Ask {
+            tool: "Write".into(),
+            change: Change::Write {
+                file: "a.txt".into(),
+                content: content.join("\n"),
+            },
+        },
+    };
+    // 앞에 대화가 길어 남은 자리가 없어도 칸이 줄지 않음
+    let talk = (0..30).map(|n| Entry::Notice {
+        text: n.to_string(),
+    });
+    let mut h = show(desk(&talk.chain([ask]).collect::<Vec<_>>()));
+    h.run_steps(10);
+    let top = h.get_by_label("a.txt").rect().bottom();
+    let tall = h.get_by_label("허용").rect().top() - top;
+    assert!(tall > 12.0 * 15.0, "{tall}");
+}
+
+#[test]
+fn stopped_work_is_not_shown_as_going_on() {
+    let started = Entry::Hook(Hook::ToolStarted {
+        id: "1".into(),
+        tool: "Write".into(),
+        target: "a.txt".into(),
+    });
+    let mut d = desk(&[started]);
+    d.presence = Presence::Working { doing: None };
+    let mut h = show(d);
+    h.get_by_label("하는 중: 쓰기 a.txt");
+    // 앱이 꺼진 사이에 끝났거나 중간에 멈춤
+    h.state_mut().desk.presence = Presence::Idle;
+    h.run_steps(2);
+    assert!(h.query_by_label("하는 중: 쓰기 a.txt").is_none());
+    h.get_by_label("쓰기 1번");
+}

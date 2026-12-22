@@ -2,7 +2,8 @@
 
 use eframe::egui::{
     self, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Margin, Response, RichText, Sense, Stroke, TextStyle, Theme, Ui, vec2,
+    Frame, Margin, Response, RichText, Sense, Stroke, TextStyle, Theme, Ui, style::ScrollStyle,
+    vec2,
 };
 use std::sync::Arc;
 
@@ -70,6 +71,7 @@ pub fn set(ctx: &Context) {
         ]
         .into();
         s.spacing.item_spacing = vec2(8.0, 8.0);
+        s.spacing.scroll = ScrollStyle::solid();
         s.spacing.button_padding = vec2(10.0, 7.0);
         let v = &mut s.visuals;
         v.override_text_color = Some(INK);
