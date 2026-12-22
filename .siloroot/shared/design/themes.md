@@ -1,6 +1,6 @@
 ---
 type: design
-status: 제안
+status: 확정
 created: 2026-12-22
 related: [shared/ideas/themes.md, shared/decisions/themes-per-company.md, shared/design/floors.md, shared/design/office-screen.md, shared/conventions/screen-parts.md]
 tags: [테마, 화면]
@@ -106,6 +106,8 @@ tags: [테마, 화면]
 | 색만 바꾸기 | 참고 그림에서 색을 뽑아 바닥, 벽, 나무, 버튼에 입힘 | 없음 |
 | 직원에게 맡기기 | 위의 일을 먼저 하고, 출근한 직원에게 채팅으로 그림을 부탁함 | 컨셉 글, 그리고 직원이 여는 참고 그림이 그 직원의 도구로 감 |
 
+- 참고 그림은 PNG와 JPG를 받음. 휴대폰 사진은 적힌 방향대로 세워서 봄
+- 참고 그림은 원래 파일 그대로 테마 폴더에 복사함. 사진에 찍은 곳 같은 정보가 들어 있으면 그것도 함께 남음
 - 받는 직원과 도구의 이름을 누르기 전에 보임
 - 직원은 `GUIDE.md`를 읽고 `theme.json`을 고침. 파일을 쓸 때의 결재는 보통 때와 같이 사람이 누름
 - 앱은 0.8초마다 테마 폴더를 보고 바뀐 것을 바로 그림
