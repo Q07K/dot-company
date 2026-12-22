@@ -9,6 +9,7 @@ use crate::{
     },
     hooks::{HookServer, Incoming, Tokens},
     store::{CompanyFile, Store, StoreError, load_json, save_json},
+    themes::{self, Closet, Rgb, Slot, Theme},
     tools::{
         LocalModel, ModelState, OwnTool, Probe, States, ToolId, ToolOrder, Tools, check,
         check_model,
@@ -30,6 +31,8 @@ use uuid::Uuid;
 
 const VERSION: u32 = 1;
 const TICK: Duration = Duration::from_millis(200);
+/// 이만큼의 틱마다 테마 폴더를 다시 봄.
+const LOOK: u32 = 4;
 
 /// 무작위 16진수 8자. 폴더와 herdr 세션 이름에 쓰이고 다시 쓰지 않음.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,12 +103,41 @@ pub enum BuildingOrder {
     On(FloorId, Order),
     /// 도구실에서 하는 것.
     Tool(ToolOrder),
+    /// 테마 관리에서 하는 것.
+    Theme(ThemeOrder),
+}
+
+/// 층이 있으면 그 층이 새 테마를 입음.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThemeOrder {
+    Copy {
+        from: String,
+        name: String,
+        floor: Option<FloorId>,
+    },
+    Make {
+        name: String,
+        concept: String,
+        /// 참고 그림에서 뽑은 색. 많이 쓰인 것부터.
+        colors: Vec<Rgb>,
+        references: Vec<PathBuf>,
+        floor: FloorId,
+        /// 그림을 그려 달라고 맡길 직원. 없으면 색만 바꿈.
+        by: Option<EmployeeId>,
+    },
+    Paint(String, Slot, Rgb),
+    PaintOffice(String, String, Rgb),
+    Rename(String, String),
+    Undo(String),
+    Remove(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FloorView {
     pub floor: Floor,
     pub name: String,
+    /// 입은 테마의 아이디. 비었으면 기본 테마.
+    pub theme: String,
     pub waiting: usize,
     pub working: usize,
     pub staff: usize,
@@ -123,6 +155,10 @@ pub struct BuildingView {
     /// 그 층의 속. 열지 못했으면 없음.
     pub here: Option<(FloorId, View)>,
     pub tools: ToolsView,
+    /// 고를 수 있는 테마. 첫 번째가 기본 테마.
+    pub themes: Vec<Arc<Theme>>,
+    /// 테마 폴더가 있는 곳.
+    pub closet: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -280,6 +316,11 @@ pub struct Building {
     broken: HashMap<FloorId, String>,
     /// 문 닫거나 열지 못한 층의 이름.
     names: HashMap<FloorId, String>,
+    /// 그 층이 입은 테마.
+    worn: HashMap<FloorId, String>,
+    closet: Closet,
+    /// 테마 폴더를 다시 볼 때까지 남은 틱.
+    look_in: u32,
     opened: u64,
     /// 여는 중인 층과 그 번호.
     opening: HashMap<FloorId, u64>,
@@ -311,6 +352,9 @@ impl Building {
         let mut ticker = interval(TICK);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut b = Building {
+            closet: Closet::open(root.join("themes")),
+            look_in: LOOK,
+            worn: HashMap::new(),
             root,
             tools: Arc::new(tools),
             probe: Arc::new(probe),
@@ -336,6 +380,7 @@ impl Building {
         for f in b.file.floors.clone() {
             if let Ok(c) = b.company_file(&f.id) {
                 b.names.insert(f.id.clone(), c.name);
+                b.worn.insert(f.id.clone(), c.theme);
             }
             if !f.closed {
                 b.start_room(&f.id);
@@ -483,6 +528,7 @@ impl Building {
                 }
             }
             BuildingOrder::Tool(o) => self.tool_order(o)?,
+            BuildingOrder::Theme(o) => self.theme_order(o).await?,
         }
         Ok(())
     }
@@ -536,7 +582,9 @@ impl Building {
             return Err(Refused::SomeoneIsWorking);
         }
         let leaving = self.rooms.remove(id).map(|room| {
-            self.names.insert(id.clone(), room.company.counts().name);
+            let counts = room.company.counts();
+            self.names.insert(id.clone(), counts.name);
+            self.worn.insert(id.clone(), counts.theme);
             room.company.close()
         });
         self.opening.remove(id);
@@ -557,6 +605,62 @@ impl Building {
         }
         self.save();
         Ok(())
+    }
+
+    // ------------------------------------------------ 테마
+
+    async fn theme_order(&mut self, o: ThemeOrder) -> Result<(), Refused> {
+        let failed = |_| Refused::ThemeNotSaved;
+        match o {
+            ThemeOrder::Copy { from, name, floor } => {
+                let id = self.closet.copy(&from, &name).map_err(failed)?;
+                if let Some(f) = floor {
+                    self.wear(&f, id).await?;
+                }
+            }
+            ThemeOrder::Make {
+                name,
+                concept,
+                colors,
+                references,
+                floor,
+                by,
+            } => {
+                let made = self.closet.make_from(&name, &concept, &colors, &references);
+                let id = made.map_err(failed)?;
+                let folder = self.closet.folder(&id);
+                self.wear(&floor, id).await?;
+                if let (Some(to), Some(folder)) = (by, folder)
+                    && let Some(r) = self.rooms.get_mut(&floor)
+                {
+                    let text = themes::ask(&folder, &name, &concept, references.len());
+                    r.company.order(Order::Say { to, text }).await?;
+                }
+            }
+            ThemeOrder::Paint(id, slot, c) => self.closet.paint(&id, slot, c).map_err(failed)?,
+            ThemeOrder::PaintOffice(id, name, c) => {
+                self.closet.paint_office(&id, &name, c).map_err(failed)?;
+            }
+            ThemeOrder::Rename(id, name) => self.closet.rename(&id, &name).map_err(failed)?,
+            ThemeOrder::Undo(id) => self.closet.undo(&id).map_err(failed)?,
+            ThemeOrder::Remove(id) => {
+                self.closet.remove(&id).map_err(failed)?;
+                // 문 닫은 층은 다시 열 때 기본 테마로 보임
+                for r in self.rooms.values_mut() {
+                    if r.company.counts().theme == id {
+                        r.company.order(Order::Wear(String::new())).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn wear(&mut self, floor: &FloorId, theme: String) -> Result<(), Refused> {
+        match self.rooms.get_mut(floor) {
+            Some(r) => r.company.order(Order::Wear(theme)).await,
+            None => Ok(()),
+        }
     }
 
     // ------------------------------------------------ 도구실
@@ -844,6 +948,11 @@ impl Building {
             What::Floor(id, opened, event) => (id, opened, event),
             What::News(n) => return self.news(n),
             What::Tick => {
+                self.look_in -= 1;
+                if self.look_in == 0 {
+                    self.look_in = LOOK;
+                    self.closet.look();
+                }
                 let now = Instant::now();
                 for r in self.rooms.values_mut() {
                     r.company.tick(now).await;
@@ -881,13 +990,15 @@ impl Building {
         let floors = self.file.floors.iter().map(|f| {
             let counts = self.rooms.get(&f.id).map(|r| r.company.counts());
             let counts = counts.unwrap_or_default();
-            let name = match self.rooms.contains_key(&f.id) {
-                true => counts.name,
-                false => self.names.get(&f.id).cloned().unwrap_or_default(),
+            let last = |all: &HashMap<FloorId, String>| all.get(&f.id).cloned().unwrap_or_default();
+            let (name, theme) = match self.rooms.contains_key(&f.id) {
+                true => (counts.name, counts.theme),
+                false => (last(&self.names), last(&self.worn)),
             };
             FloorView {
                 floor: f.clone(),
                 name,
+                theme,
                 waiting: counts.waiting,
                 working: counts.working,
                 staff: counts.staff,
@@ -904,6 +1015,8 @@ impl Building {
             at: self.file.last.clone(),
             here,
             tools: self.tools_view(),
+            themes: self.closet.all().to_vec(),
+            closet: self.root.join("themes"),
         }
     }
 

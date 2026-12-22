@@ -1032,6 +1032,33 @@ pub fn guide() -> String {
     out
 }
 
+/// 참고 그림을 두는 곳.
+const REFERENCES: &str = "references";
+
+/// 직원에게 테마를 맡기는 말.
+pub fn ask(folder: &Path, name: &str, concept: &str, references: usize) -> String {
+    let at = |file: &str| folder.join(file).display().to_string();
+    let mut text = format!(
+        "이 앱의 화면 테마 \"{name}\"의 그림을 그려 주세요.\n\n\
+         1. 먼저 {} 를 읽어 주세요. 꼴과 이름, 그림의 크기가 적혀 있어요.\n\
+         2. {} 의 색을 다듬고 그림을 넣어 주세요. 저장할 때마다 제 화면이 바로 바뀌어요.\n\
+         3. 결재가 여러 번 오지 않게 파일은 한두 번에 나눠 통째로 써 주세요.\n\
+         4. 이 폴더 밖의 파일은 고치지 말아 주세요.\n",
+        at("GUIDE.md"),
+        at(FILE)
+    );
+    if !concept.trim().is_empty() {
+        text += &format!("\n컨셉: {}\n", concept.trim());
+    }
+    if references > 0 {
+        text += &format!(
+            "\n참고 그림 {references}장: {}\n분위기와 색만 참고하고, 로고나 캐릭터를 그대로 옮기지는 말아 주세요.\n",
+            at(REFERENCES)
+        );
+    }
+    text
+}
+
 /// 지운 테마를 두는 곳. 사람이 되살릴 수 있게 파일은 남김.
 const REMOVED: &str = "removed";
 /// 고치기 전의 파일을 두는 곳.
@@ -1166,6 +1193,25 @@ impl Closet {
         Ok(id)
     }
 
+    /// 뽑은 색으로 새 테마를 만들고 참고 그림을 그 폴더에 넣어 둠. 원래 그림은 그대로 둠.
+    pub fn make_from(
+        &mut self,
+        name: &str,
+        concept: &str,
+        colors: &[Rgb],
+        references: &[PathBuf],
+    ) -> io::Result<String> {
+        let id = self.make(name, concept, recolor(colors))?;
+        let dir = self.dir.join(&id).join(REFERENCES);
+        for (n, from) in references.iter().enumerate() {
+            fs::create_dir_all(&dir)?;
+            // 원래 이름에는 개인 정보가 있을 수 있음
+            let kind = from.extension().unwrap_or_default().to_string_lossy();
+            fs::copy(from, dir.join(format!("{}.{kind}", n + 1)))?;
+        }
+        Ok(id)
+    }
+
     pub fn copy(&mut self, from: &str, name: &str) -> io::Result<String> {
         let v = self.content(from)?;
         let about = v["about"].as_str().unwrap_or_default().to_string();
@@ -1249,13 +1295,20 @@ fn set(v: &mut Value, group: &str, name: &str, to: String) {
 }
 
 fn stamp(dir: &Path) -> Stamp {
-    let names = PARTS.iter().map(|p| format!("{}.png", p.name));
-    let names = std::iter::once(FILE.to_string()).chain(names);
-    let files = names.filter_map(|name| {
-        let m = fs::metadata(dir.join(&name)).ok().filter(|m| m.is_file())?;
+    let ours = |name: &str| {
+        let picture = name.strip_suffix(".png");
+        name == FILE || picture.is_some_and(|n| PARTS.iter().any(|p| p.name == n))
+    };
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let files = files.filter_map(|f| {
+        let name = f.file_name().into_string().ok().filter(|n| ours(n))?;
+        // 폴더에 적힌 때는 늦게 바뀔 수 있어 파일에 물음
+        let m = fs::metadata(f.path()).ok().filter(|m| m.is_file())?;
         Some((name, m.modified().ok()?, m.len()))
     });
-    files.collect()
+    let mut files: Stamp = files.collect();
+    files.sort();
+    files
 }
 
 fn text_of(path: &Path) -> Result<String, String> {

@@ -56,6 +56,8 @@ pub enum Order {
         name: String,
         notes: String,
     },
+    /// 테마의 아이디. 비었으면 기본 테마.
+    Wear(String),
     Hire {
         id: EmployeeId,
         name: String,
@@ -231,6 +233,7 @@ pub struct View {
 #[derive(Debug, Clone, Default)]
 pub struct Counts {
     pub name: String,
+    pub theme: String,
     pub waiting: usize,
     pub working: usize,
     pub staff: usize,
@@ -254,6 +257,8 @@ pub enum Refused {
     ToolInUse,
     #[error("herdr-core와 이어지지 않았어요")]
     CoreMissing,
+    #[error("테마를 저장하지 못했어요")]
+    ThemeNotSaved,
 }
 
 // ---------------------------------------------------------------- core
@@ -615,6 +620,10 @@ impl Company {
             Order::EditCompany { name, notes } => {
                 self.file.name = name;
                 self.file.notes = notes;
+                self.save();
+            }
+            Order::Wear(theme) => {
+                self.file.theme = theme;
                 self.save();
             }
             Order::Hire {
@@ -1443,6 +1452,7 @@ impl Company {
         let working = |p: &&Presence| matches!(p, Presence::Working { .. });
         Counts {
             name: self.file.name.clone(),
+            theme: self.file.theme.clone(),
             waiting: waiting + self.calls(),
             working: all.iter().filter(working).count(),
             staff: all.len(),

@@ -529,3 +529,148 @@ async fn closing_the_app_ends_the_tool_terminal_but_not_the_companies() {
     b.b.leave().await;
     assert_eq!(*b.sessions.stopped.lock().unwrap(), ["dot-tools"]);
 }
+
+// ---------------------------------------------------------------- 테마
+
+impl Bench {
+    async fn theme(&mut self, o: ThemeOrder) {
+        self.b.order(BuildingOrder::Theme(o)).await.unwrap();
+        self.run().await;
+    }
+
+    fn themes(&self) -> Vec<Arc<Theme>> {
+        self.b.view().themes
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_company_wears_its_own_theme() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    let two = b.move_in("밤나무").await;
+    b.on_floor(&one, Order::Wear("forest".into()))
+        .await
+        .unwrap();
+    b.on_floor(&two, Order::Wear("space".into())).await.unwrap();
+    assert_eq!(b.floor(&one).theme, "forest");
+    assert_eq!(b.floor(&two).theme, "space");
+    // 문을 닫아도, 껐다 켜도 그대로임
+    b.b.order(BuildingOrder::CloseDoor(two.clone()))
+        .await
+        .unwrap();
+    assert_eq!(b.floor(&two).theme, "space");
+    let b = b.restart().await;
+    assert_eq!(b.floor(&one).theme, "forest");
+    assert_eq!(b.floor(&two).theme, "space");
+}
+
+#[tokio::test(start_paused = true)]
+async fn floor_knows_its_theme_while_it_opens() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    b.on_floor(&one, Order::Wear("forest".into()))
+        .await
+        .unwrap();
+    let Bench { dir, b, .. } = b;
+    drop(b);
+    let sessions = Arc::new(FakeSessions::default());
+    *sessions.stuck.lock().unwrap() = true;
+    let b = Building::open(dir.path().join("data"), sessions, FakePc).await;
+    let v = b.unwrap().view();
+    assert!(v.floors[0].opening);
+    assert_eq!(v.floors[0].theme, "forest");
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_company_file_wears_the_base() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    assert_eq!(b.floor(&one).theme, "");
+    let path = b.dir.path().join("data/floors").join(one.as_str());
+    let path = path.join("company.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("theme");
+    std::fs::write(&path, v.to_string()).unwrap();
+    let b = b.restart().await;
+    assert_eq!(b.floor(&one).name, "도토리");
+}
+
+#[tokio::test(start_paused = true)]
+async fn copy_is_worn_only_here_and_file_changes_show_up() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    let two = b.move_in("밤나무").await;
+    let copy = ThemeOrder::Copy {
+        from: "forest".into(),
+        name: "우리 숲".into(),
+        floor: Some(two.clone()),
+    };
+    b.theme(copy).await;
+    let id = b.floor(&two).theme;
+    let mine = |b: &Bench| b.themes().into_iter().find(|t| t.id == id).unwrap();
+    assert_eq!(mine(&b).name, "우리 숲");
+    assert_eq!(b.floor(&one).theme, "");
+    // 도구나 메모장이 고친 것
+    let file = b
+        .dir
+        .path()
+        .join("data/themes")
+        .join(&id)
+        .join("theme.json");
+    std::fs::write(
+        file,
+        r##"{"name": "가을", "office": {"floor": "#aa5522"}}"##,
+    )
+    .unwrap();
+    b.run().await;
+    assert_eq!(mine(&b).name, "가을");
+    b.theme(ThemeOrder::Undo(id.clone())).await;
+    assert_eq!(mine(&b).name, "우리 숲");
+    // 지운 테마를 입던 층은 기본 테마로 돌아감
+    b.theme(ThemeOrder::Remove(id.clone())).await;
+    assert!(b.themes().iter().all(|t| t.id != id));
+    assert_eq!(b.floor(&two).theme, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn concept_and_references_go_to_the_chosen_employee_only() {
+    let mut b = Bench::new().await;
+    let one = b.move_in("도토리").await;
+    b.ssuk(&one, "idle").await;
+    let picture = b.dir.path().join("참고 그림.png");
+    std::fs::write(&picture, b"png").unwrap();
+    let make = |by| ThemeOrder::Make {
+        name: "버섯 마을".into(),
+        concept: "버섯 지붕과 밝은 풀밭".into(),
+        colors: vec![[90, 170, 230], [70, 160, 80], [120, 80, 50]],
+        references: vec![picture.clone()],
+        floor: one.clone(),
+        by,
+    };
+    // 색만 바꿔 입을 때는 아무에게도 보내지 않음
+    b.theme(make(None)).await;
+    let sent = |b: &Bench| b.core(&one).sent.lock().unwrap().len();
+    assert_eq!(sent(&b), 0);
+    let first = b.floor(&one).theme;
+    let theme = b.themes().into_iter().find(|t| t.id == first).unwrap();
+    assert_eq!(theme.name, "버섯 마을");
+    assert_ne!(theme.office("floor"), crate::themes::base().office("floor"));
+    b.theme(make(Some(id("ssuk")))).await;
+    let id = b.floor(&one).theme;
+    assert_ne!(id, first);
+    let folder = b.dir.path().join("data/themes").join(&id);
+    assert!(folder.join("GUIDE.md").is_file());
+    let copied = std::fs::read_dir(folder.join("references")).unwrap();
+    assert_eq!(copied.count(), 1);
+    let said = b.core(&one).sent.lock().unwrap().clone();
+    assert_eq!(said.len(), 1);
+    let text = format!("{:?}", said[0]);
+    for word in [
+        "버섯 지붕과 밝은 풀밭",
+        "GUIDE.md",
+        "theme.json",
+        "references",
+    ] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+}

@@ -22,6 +22,9 @@ pub struct CompanyFile {
     pub folder: PathBuf,
     /// 이 회사 직원 모두에게 알릴 것.
     pub notes: String,
+    /// 입은 테마의 아이디. 비었으면 기본 테마.
+    #[serde(default)]
+    pub theme: String,
     pub employees: Vec<Employee>,
 }
 
@@ -33,6 +36,7 @@ impl Default for CompanyFile {
             name: String::new(),
             folder: PathBuf::new(),
             notes: String::new(),
+            theme: String::new(),
             employees: vec![],
         }
     }
