@@ -5,6 +5,7 @@ mod art;
 mod chat_view;
 mod keys;
 mod office_view;
+mod room_view;
 mod shell;
 mod theme;
 mod tool_screen;

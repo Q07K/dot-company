@@ -1,4 +1,5 @@
 use super::*;
+use crate::meeting::Pause;
 use crate::{
     chat::Item,
     claude::{HookCall, parse_hook},
@@ -762,4 +763,152 @@ async fn unsent_numbers_keep_growing_after_reopening() {
     let mut b = b.restart(None).await;
     b.say("둘").await;
     assert!(b.desk().unsent[0].number > first);
+}
+
+// ------------------------------------------------ 회의
+
+/// 쑥은 출근했고 팥은 퇴근한 회사에서 둘을 부름.
+async fn meeting() -> Bench {
+    let mut b = Bench::with_ssuk().await;
+    b.c.order(hire("pat")).await.unwrap();
+    let topic = "결제를 고칠까?".into();
+    let people = vec![id("ssuk"), id("pat")];
+    let limit = 5;
+    let o = Order::Meet {
+        topic,
+        people,
+        limit,
+    };
+    b.c.order(o).await.unwrap();
+    let pat = Terminal {
+        address: "t2".into(),
+        ..terminal("dot-pat", Some("idle"))
+    };
+    b.c.on_core(CoreEvent::Started(pat)).await;
+    b.settle().await;
+    b
+}
+
+impl Bench {
+    fn meeting(&self) -> Arc<Meeting> {
+        self.c.view().meetings.last().unwrap().clone()
+    }
+
+    fn last_sent(&self) -> String {
+        self.core.sent.lock().unwrap().last().unwrap().clone()
+    }
+
+    async fn hook_of(&mut self, who: &str, event: &str, more: Value) {
+        let employee = id(who);
+        let desks = self.c.view().desks;
+        let desk = desks.iter().find(|d| d.employee.id == employee).unwrap();
+        let mut v = json!({"session_id": desk.employee.session, "hook_event_name": event});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let call = parse_hook(v.to_string().as_bytes()).unwrap();
+        self.c.on_hook(Incoming::Hook { employee, call }).await;
+        self.settle().await;
+    }
+
+    /// 받은 차례에 답함.
+    async fn speak(&mut self, who: &str, text: &str) {
+        let prompt = self.last_sent();
+        self.hook_of(who, "UserPromptSubmit", json!({"prompt": prompt}))
+            .await;
+        self.hook_of(who, "Stop", json!({"last_assistant_message": text}))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn meeting_runs_to_a_report() {
+    let mut b = meeting().await;
+    // 퇴근한 사람도 불러옴
+    assert_eq!(b.core.runs.lock().unwrap().len(), 2);
+    assert!(b.last_sent().contains("결제를 고칠까?"));
+    b.speak("ssuk", "고치죠\n[동의]").await;
+    assert!(b.last_sent().contains("쑥: 고치죠"));
+    b.speak("pat", "좋아요\n[동의]").await;
+    b.speak("ssuk", "네\n[동의]").await;
+    b.speak("pat", "그래요\n[동의]").await;
+    assert!(b.last_sent().contains("검토 보고서"));
+    b.status("done").await;
+    // 회의에서 말을 마친 것은 나에게 할 보고가 아님
+    assert_eq!(b.desk().presence, Presence::Idle);
+    assert_eq!(b.c.view().waiting, 0);
+    b.speak("ssuk", "# 고친다\n## 검토 결과\n- 싸다").await;
+    assert_eq!(b.meeting().report.as_ref().unwrap().title, "고친다");
+    assert_eq!((b.c.view().waiting, b.c.counts().waiting), (1, 1));
+    // 긴 회의 글이 내 말로 채팅에 남지 않음
+    let me = |i: &&Item| matches!(i, Item::Me { .. });
+    assert_eq!(b.desk().chat.items.iter().filter(me).count(), 0);
+    assert!(b.desk().pending.is_empty());
+    let mut b = b.restart(None).await;
+    assert!(b.meeting().report.is_some());
+    b.c.order(Order::ReadReport(1)).await.unwrap();
+    assert_eq!(b.c.counts().waiting, 0);
+}
+
+#[tokio::test]
+async fn one_meeting_at_a_time() {
+    let mut b = meeting().await;
+    let o = Order::Meet {
+        topic: "또".into(),
+        people: vec![id("ssuk"), id("pat")],
+        limit: 5,
+    };
+    assert_eq!(b.c.order(o.clone()).await, Err(Refused::MeetingOpen));
+    b.c.order(Order::Chair(Chair::End)).await.unwrap();
+    b.c.order(o).await.unwrap();
+    assert_eq!(b.meeting().number, 2);
+}
+
+#[tokio::test]
+async fn meeting_stops_when_the_speaker_leaves_and_can_go_on() {
+    let mut b = meeting().await;
+    b.speak("ssuk", "고치죠").await;
+    b.c.on_core(CoreEvent::Finished {
+        address: "t2".into(),
+    })
+    .await;
+    b.settle().await;
+    let why = Some(Pause::Trouble("쑥 직원이 퇴근했어요".into()));
+    assert_eq!(b.meeting().pause, why);
+    assert_eq!(b.c.view().waiting, 1);
+    // 가지 못한 차례를 내가 쓰던 말로 되돌리지 않음
+    assert!(b.c.view().desks.iter().all(|d| d.unsent.is_empty()));
+    let before = b.core.runs.lock().unwrap().len();
+    b.c.order(Order::Chair(Chair::Resume)).await.unwrap();
+    b.settle().await;
+    assert_eq!(b.core.runs.lock().unwrap().len(), before + 1);
+    assert_eq!(b.meeting().pause, None);
+}
+
+#[tokio::test]
+async fn meeting_notices_failed_send_and_silence() {
+    let mut b = meeting().await;
+    let prompt = b.last_sent();
+    b.hook_of("ssuk", "UserPromptSubmit", json!({"prompt": prompt}))
+        .await;
+    b.at(3000).await;
+    assert_eq!(b.meeting().pause, None);
+    b.at(9000).await;
+    let why = Some(Pause::Trouble("쑥 직원이 말하다 멈췄어요".into()));
+    assert_eq!(b.meeting().pause, why);
+    *b.core.send_fails.lock().unwrap() = true;
+    b.c.order(Order::Chair(Chair::Resume)).await.unwrap();
+    b.settle().await;
+    let Some(Pause::Trouble(why)) = b.meeting().pause.clone() else {
+        panic!()
+    };
+    assert!(why.contains("차례가 가지 않았어요"));
+}
+
+#[tokio::test]
+async fn unfinished_meeting_waits_after_restart() {
+    let b = meeting().await;
+    let b = b.restart(None).await;
+    let why = Some(Pause::Trouble("앱을 껐다 켰어요".into()));
+    assert_eq!(b.meeting().pause, why);
 }

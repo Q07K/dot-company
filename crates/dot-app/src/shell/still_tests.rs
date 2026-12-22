@@ -55,6 +55,7 @@ fn screens() -> Vec<(&'static str, H)> {
         ("hire", hire),
         ("info", info),
     ];
+    all.extend(rooms());
     all.extend(empty_views().into_iter().map(|(n, v)| (n, show(v))));
     all
 }
@@ -88,7 +89,9 @@ fn nothing_moves_when_a_button_is_hovered_or_pressed() {
 }
 
 fn in_office(button: &str) -> bool {
-    button.ends_with(" 자리") || button.ends_with(" 빈 책상")
+    [" 자리", " 빈 책상", " 회의실 들어가기"]
+        .iter()
+        .any(|n| button.ends_with(n))
 }
 
 #[test]

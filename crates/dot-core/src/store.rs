@@ -1,8 +1,9 @@
-//! 한 층의 파일: `company.json`, `chats/<id>.jsonl`, `hooks/<id>/`.
+//! 한 층의 파일: `company.json`, `chats/<id>.jsonl`, `meetings/<번호>.json`, `hooks/<id>/`.
 
 use crate::{
     chat::Entry,
     employee::{Employee, EmployeeId},
+    meeting::Meeting,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -53,6 +54,7 @@ pub struct Store {
 impl Store {
     pub fn open(dir: PathBuf) -> io::Result<Store> {
         fs::create_dir_all(dir.join("chats"))?;
+        fs::create_dir_all(dir.join("meetings"))?;
         Ok(Store { dir })
     }
 
@@ -99,6 +101,32 @@ impl Store {
             .split(|&b| b == b'\n')
             .filter_map(|l| serde_json::from_slice(l).ok())
             .collect())
+    }
+
+    /// 지난 회의와 다음 회의의 번호. 읽을 수 없는 회의는 빼지만 그 번호를 다시 쓰지 않음.
+    pub fn meetings(&self) -> io::Result<(Vec<Meeting>, u32)> {
+        let (mut all, mut last) = (vec![], 0);
+        for f in fs::read_dir(self.dir.join("meetings"))? {
+            let path = f?.path();
+            let stem = path.file_stem().and_then(|s| s.to_str());
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let Some(number) = stem.and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            last = last.max(number);
+            if let Ok(Some(m)) = load_json(&path) {
+                all.push(m);
+            }
+        }
+        all.sort_by_key(|m: &Meeting| m.number);
+        Ok((all, last + 1))
+    }
+
+    pub fn save_meeting(&self, m: &Meeting) -> io::Result<()> {
+        let name = format!("{}.json", m.number);
+        save_json(&self.dir.join("meetings").join(name), m)
     }
 
     pub fn hook_dir(&self, id: &EmployeeId) -> PathBuf {

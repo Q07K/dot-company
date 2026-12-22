@@ -259,3 +259,44 @@ pub fn bold(text: impl Into<String>) -> RichText {
 pub fn title(text: impl Into<String>) -> RichText {
     bold(text).size(SMALL * 2.0)
 }
+
+/// 고르는 칸. 누르면 `on`을 바꿈.
+pub fn check(ui: &mut Ui, on: &mut bool, text: &str, font: FontId) -> Response {
+    const BOX: f32 = 18.0;
+    let enabled = ui.is_enabled();
+    let color = if enabled { INK } else { MUTED };
+    let galley = ui.painter().layout_no_wrap(text.into(), font, color);
+    let size = vec2(BOX + 8.0 + galley.size().x, galley.size().y.max(BOX + 4.0));
+    let (rect, mut r) = ui.allocate_exact_size(size.ceil(), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, *on, text));
+    let corner = rect.left_center() - vec2(0.0, BOX / 2.0);
+    let spot = Rect::from_min_size(corner.round(), egui::Vec2::splat(BOX));
+    let p = ui.painter();
+    p.rect_filled(spot, 0.0, color);
+    let fill = match () {
+        () if *on => GREEN,
+        () if enabled && (r.hovered() || r.has_focus()) => SAND,
+        () => CARD,
+    };
+    p.rect_filled(spot.shrink(LINE), 0.0, fill);
+    if *on {
+        // 픽셀로 찍은 체크 표시
+        for (x, y) in [
+            (4.0, 8.0),
+            (6.0, 10.0),
+            (8.0, 8.0),
+            (10.0, 6.0),
+            (12.0, 4.0),
+        ] {
+            let dot = Rect::from_min_size(spot.min + vec2(x, y), vec2(2.0, 4.0));
+            p.rect_filled(dot, 0.0, CARD);
+        }
+    }
+    let at = egui::pos2(spot.right() + 8.0, rect.center().y - galley.size().y / 2.0);
+    p.galley(at.round(), galley, color);
+    r
+}

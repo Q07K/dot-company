@@ -317,7 +317,7 @@ fn one(ui: &mut Ui, item: &Item, now: bool, talk: &mut Talk, action: &mut ChatAc
 }
 
 /// `face`가 없으면 내 말.
-fn bubble(ui: &mut Ui, text: &str, face: Option<usize>) {
+pub fn bubble(ui: &mut Ui, text: &str, face: Option<usize>) {
     let mine = face.is_none();
     // 칸의 안쪽 여백과 테두리
     const EDGE: f32 = 30.0;
@@ -414,20 +414,42 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
     if let Some(why) = &talk.trouble {
         ui.add(Label::new(small(why).color(RED)).wrap());
     }
+    let hint = format!("{}에게 말하기", desk.employee.name);
+    let said = compose(
+        ui,
+        id,
+        &mut talk.draft,
+        &mut talk.composing,
+        &hint,
+        "보내기",
+    );
+    ui.label(small("Enter 보내기 · Shift+Enter 줄바꿈").color(INK.gamma_multiply(0.6)));
+    if let Some(text) = said {
+        talk.trouble = None;
+        *action = ChatAction::Say(text);
+    }
+}
+
+/// 글을 적어 보내는 칸. 보낼 글을 돌려주고 칸을 비움.
+pub fn compose(
+    ui: &mut Ui,
+    id: Id,
+    draft: &mut String,
+    composing: &mut bool,
+    hint: &str,
+    word: &str,
+) -> Option<String> {
     let here = ui.memory(|m| m.has_focus(id));
     // 다른 곳을 누르면 조합이 끝났다는 이벤트가 이 칸에 오지 않음
-    talk.composing &= here;
-    let enter = here && take_enter(ui, &mut talk.composing);
+    *composing &= here;
+    let enter = here && take_enter(ui, composing);
     let mut send = enter;
     ui.horizontal(|ui| {
         const SEND: f32 = 76.0;
         let wide = ui.available_width() - SEND;
         let font = TextStyle::Body.resolve(ui.style());
-        let text = ui
-            .painter()
-            .layout(talk.draft.clone(), font, INK, wide - 20.0);
+        let text = ui.painter().layout(draft.clone(), font, INK, wide - 20.0);
         let tall = (text.size().y + 18.0).min(140.0);
-        let hint = format!("{}에게 말하기", desk.employee.name);
         let edge = Frame::new().fill(CARD).stroke(theme::line());
         edge.show(ui, |ui| {
             ui.set_width(wide);
@@ -441,7 +463,7 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
                 .min_scrolled_height(tall);
             scroll.show(ui, |ui| {
                 ui.add(
-                    TextEdit::multiline(&mut talk.draft)
+                    TextEdit::multiline(draft)
                         .id(id)
                         .hint_text(hint)
                         .desired_rows(1)
@@ -450,13 +472,9 @@ fn input(ui: &mut Ui, id: Id, desk: &Desk, talk: &mut Talk, action: &mut ChatAct
                 );
             });
         });
-        send |= theme::button(ui, "보내기", RED).clicked();
+        send |= theme::button(ui, word, RED).clicked();
     });
-    ui.label(small("Enter 보내기 · Shift+Enter 줄바꿈").color(INK.gamma_multiply(0.6)));
-    if send && !talk.draft.trim().is_empty() {
-        talk.trouble = None;
-        *action = ChatAction::Say(std::mem::take(&mut talk.draft));
-    }
+    (send && !draft.trim().is_empty()).then(|| std::mem::take(draft))
 }
 
 /// 입력 칸보다 먼저 엔터를 가져감. 한글을 조합하는 중의 엔터는 보내기가 아님.

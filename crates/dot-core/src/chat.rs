@@ -3,6 +3,7 @@
 use crate::{
     claude::{Ask, Hook},
     hooks::AskId,
+    meeting::is_meeting,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -129,7 +130,10 @@ impl Chat {
         match h {
             Hook::Prompt { text } => {
                 self.end_turn();
-                if self.command.take().as_ref() != Some(text) {
+                if is_meeting(text) {
+                    let text = "회의에서 차례를 받았어요".into();
+                    self.items.push(Item::Notice { text });
+                } else if self.command.take().as_ref() != Some(text) {
                     self.items.push(Item::Me { text: text.clone() });
                 }
             }

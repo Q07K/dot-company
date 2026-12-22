@@ -7,6 +7,7 @@ use crate::{
 use dot_core::{
     chat::Item,
     company::{Desk, Presence, ScreenWish, Why},
+    meeting::Meeting,
 };
 use eframe::egui::{
     Align2, Color32, CursorIcon, FontId, Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind,
@@ -57,14 +58,19 @@ pub fn last_words(d: &Desk) -> Option<&str> {
 }
 
 /// 상태에 따라 직원이 있을 곳. 책상보다 직원이 많으면 나머지는 목록에만 나옴.
-pub fn places(desks: &[Desk]) -> Vec<Person> {
+pub fn places(desks: &[Desk], meeting: Option<&Meeting>) -> Vec<Person> {
     let mut rests = 0..art::RESTS.len();
-    let mut report = false;
+    let brings = |d: &Desk| meeting.is_some_and(|m| brings_report(m, d));
+    let mut report = desks.iter().any(brings);
     let desks = desks.iter().enumerate().take(art::DESKS.len());
     let here = desks.filter(|(_, d)| d.presence != Presence::Out);
     here.map(|(n, d)| {
         let wait = waits(d);
-        let resting = d.presence == Presence::Idle && wait.is_none();
+        let open = meeting.filter(|m| m.is_open());
+        let chair = open.and_then(|m| m.people.iter().position(|p| p.id == d.employee.id));
+        let resting = d.presence == Presence::Idle && wait.is_none() && chair.is_none();
+        let brings = brings(d);
+        let resting = resting && !brings;
         let rest = if resting { rests.next() } else { None };
         // 내 자리 앞에는 한 사람씩 옴
         let reports = wait == Some(Wait::Done) && !std::mem::replace(&mut report, true);
@@ -72,17 +78,27 @@ pub fn places(desks: &[Desk]) -> Vec<Person> {
             look: n,
             desk: n,
             place: match rest {
+                _ if brings => Place::Report,
+                _ if chair.is_some() => Place::Meet(chair.unwrap_or(0)),
                 _ if reports => Place::Report,
                 Some(r) => Place::Rest(r),
                 None => Place::Desk(n),
             },
             calls: wait.is_some_and(|w| w != Wait::Done),
+            talks: open.is_some_and(|m| m.busy() == Some(&d.employee.id)),
         }
     })
     .collect()
 }
 
-/// 빈 사무실에 붙이는 말.
+/// 다 쓴 회의 보고서를 들고 온 직원인지.
+pub fn brings_report(m: &Meeting, d: &Desk) -> bool {
+    let writer = m.people.first().is_some_and(|p| p.id == d.employee.id);
+    let free = waits(d).is_none() && d.presence == Presence::Idle;
+    writer && free && !m.is_open() && m.calls_me()
+}
+
+/// 사무실에 붙이는 말.
 #[derive(Clone, Copy, Default)]
 pub struct Sign<'a> {
     /// 내 자리의 말풍선.
@@ -90,6 +106,8 @@ pub struct Sign<'a> {
     /// 첫 직원 자리를 점선으로 보임.
     pub first_desk: bool,
     pub dark: bool,
+    /// 열린 회의나 아직 보지 않은 보고서.
+    pub meeting: Option<&'a Meeting>,
 }
 
 #[derive(Default)]
@@ -110,6 +128,7 @@ pub struct Office {
 pub enum Click {
     Person(usize),
     EmptyDesk,
+    MeetingRoom,
 }
 
 impl Office {
@@ -131,7 +150,7 @@ impl Office {
         let scene = Scene {
             size: (wide.max(art::PLAN.0), tall.max(art::PLAN.1 - CUT)),
             cut,
-            people: places(desks),
+            people: places(desks, sign.meeting),
             dark: sign.dark,
         };
         if self.drawn.as_ref().is_none_or(|(s, _)| *s != scene) {
@@ -196,7 +215,11 @@ impl Office {
                 ui.painter().extend(dashes);
                 tag(ui, map.at(31, 100), "첫 직원 자리", CARD);
             }
-            let mut clicked = people(ui, map, desks, chosen, find).map(Click::Person);
+            let room = !desks.is_empty() && meeting_room(ui, map);
+            let mut clicked = room.then_some(Click::MeetingRoom);
+            if let Some(n) = people(ui, map, desks, sign.meeting, chosen, find) {
+                clicked = Some(Click::Person(n));
+            }
             if !desks.is_empty() && empty_desk(ui, map, desks.len()) {
                 clicked = Some(Click::EmptyDesk);
             }
@@ -272,6 +295,17 @@ fn empty_desk(ui: &mut Ui, map: Map, staff: usize) -> bool {
     r.clicked()
 }
 
+fn meeting_room(ui: &mut Ui, map: Map) -> bool {
+    let spot = map.rect(370, 42, 105, 112);
+    let r = ui.interact(spot, ui.scope_id().with("meeting room"), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "회의실 들어가기"));
+    if r.hovered() || r.has_focus() {
+        ring(ui, spot);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    r.clicked()
+}
+
 fn ring(ui: &Ui, spot: Rect) {
     let p = ui.painter();
     let line = Stroke::new(4.0, CARD);
@@ -284,11 +318,12 @@ fn people(
     ui: &mut Ui,
     map: Map,
     desks: &[Desk],
+    meeting: Option<&Meeting>,
     chosen: Option<usize>,
     find: bool,
 ) -> Option<usize> {
     let mut clicked = None;
-    let here = places(desks);
+    let here = places(desks, meeting);
     let shown = desks.iter().enumerate().take(art::DESKS.len());
     for (n, d) in shown.clone() {
         let place = here.iter().find(|p| p.desk == n).map(|p| p.place);
@@ -298,6 +333,7 @@ fn people(
                 let (x, y, sit) = art::RESTS[r];
                 map.rect(x - 2, y - 5, 20, if sit { 27 } else { 32 })
             }
+            Some(Place::Meet(n)) => map.rect(art::CHAIRS[n].0 - 2, art::CHAIRS[n].1 - 5, 20, 24),
             Some(Place::Report) => map.rect(art::REPORT.0 - 2, art::REPORT.1 - 5, 26, 32),
             _ => map.rect(x, y - 19, 36, 35),
         };
@@ -323,17 +359,19 @@ fn people(
     }
     // 말풍선이 다른 직원에 가리지 않게 나중에 그림
     for (n, d) in shown {
-        let place = here.iter().find(|p| p.desk == n).map(|p| p.place);
-        let tip = if place == Some(Place::Report) {
-            map.at(art::REPORT.0 + 8, art::REPORT.1 - 4)
-        } else {
-            map.at(art::DESKS[n].0 + 18, art::DESKS[n].1 - 18)
+        let person = here.iter().find(|p| p.desk == n);
+        let tip = match person.map(|p| p.place) {
+            Some(Place::Report) => map.at(art::REPORT.0 + 8, art::REPORT.1 - 4),
+            Some(Place::Meet(n)) => map.at(art::CHAIRS[n].0 + 8, art::CHAIRS[n].1 - 4),
+            _ => map.at(art::DESKS[n].0 + 18, art::DESKS[n].1 - 18),
         };
         let (text, red) = match waits(d) {
             Some(Wait::Approval) => ("결재 부탁드려요!", true),
             Some(Wait::Question) => ("여쭤볼 게 있어요", true),
             Some(Wait::Trouble) => ("문제가 생겼어요", true),
             Some(Wait::Done) => ("다 했어요", false),
+            None if person.is_some_and(|p| p.talks) => ("말하는 중", false),
+            None if meeting.is_some_and(|m| brings_report(m, d)) => ("회의 보고서예요", false),
             None => continue,
         };
         bubble(ui, tip, text, red);

@@ -7,5 +7,6 @@ pub mod company;
 pub mod employee;
 pub mod herdr;
 pub mod hooks;
+pub mod meeting;
 pub mod store;
 pub mod wire;

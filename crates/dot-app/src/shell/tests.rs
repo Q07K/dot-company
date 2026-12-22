@@ -43,6 +43,7 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
                 waiting: 0,
                 core: CoreState::Ready,
                 save_error: None,
+                meetings: vec![],
             },
         )),
     }
@@ -379,7 +380,7 @@ fn finished_employee_comes_to_my_seat() {
     let mut desks = view.here.unwrap().1.desks;
     // 한 사람씩 옴
     desks[4].presence = Presence::Done;
-    let places: Vec<_> = office_view::places(&desks)
+    let places: Vec<_> = office_view::places(&desks, None)
         .iter()
         .map(|p| p.place)
         .collect();
@@ -499,6 +500,12 @@ fn shots() {
     h.get_by_label("전체 공지").click();
     h.run_steps(4);
     h.render().unwrap().save(dir.join("news.png")).unwrap();
+    for (name, mut h) in rooms() {
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+    }
     for hire in [true, false] {
         let mut h = show(building(1, desk(&[])));
         if hire {
@@ -515,4 +522,147 @@ fn shots() {
         let file = format!("dialog-{hire}.png");
         h.render().unwrap().save(dir.join(file)).unwrap();
     }
+}
+
+// ---------------------------------------------------------------- 회의실
+
+/// 직원 말고도 회의가 있는 회사. 콩과 보리가 회의함.
+fn with_meeting(says: &[&str]) -> BuildingView {
+    let mut v = busy_company();
+    let here = &mut v.here.as_mut().unwrap().1;
+    let person = |n: usize| {
+        let e = &here.desks[n].employee;
+        dot_core::meeting::Person::new(e.id.clone(), e.name.clone(), e.role.clone())
+    };
+    let topic = "결제 모듈을 고쳐 쓸지 새로 짤지 검토해 줘.\n이번 주에 배포해야 해.";
+    let mut m = Meeting::new(1, topic.into(), vec![person(3), person(5)], 2);
+    for (n, text) in says.iter().enumerate() {
+        if n == 2 {
+            m.say("중복 결제는 꼭 막아야 해".into());
+        }
+        let (to, prompt) = m.give().unwrap();
+        m.prompted(&to, &prompt);
+        m.stopped(&to, Some(text));
+    }
+    if m.is_open() {
+        let (to, prompt) = m.give().unwrap();
+        m.prompted(&to, &prompt);
+    }
+    here.meetings = vec![std::sync::Arc::new(m)];
+    v
+}
+
+const SAYS: [&str; 5] = [
+    "고쳐 쓰는 쪽이 안전해요. 새로 짜면 2주가 걸려요.\n[더 논의]",
+    "이번 주 배포가 목표면 범위부터 줄이면 좋겠어요.\n[동의]",
+    "그럼 재시도만 분리하고, 중복 결제 시험을 먼저 넣는 걸 제안해요.\n[동의]",
+    "좋아요. 시험 환경이 있는지는 아직 확인하지 않았어요.\n[더 논의]",
+    "# 고쳐 쓰고, 재시도만 따로 떼어 낸다\n## 검토 결과\n- 새로 짜면 2주가 걸려 이번 주 배포에 맞지 않음\n- 재시도만 분리하면 바뀌는 파일이 적음\n## 갈린 의견\n없음\n## 걱정되는 점\n- 결제사 시험 환경이 있는지 **확인하지 않음**\n## 정해 주세요\n- 재시도는 몇 번까지 할까요? 3번을 추천해요\n## 다음 할 일\n- 중복 결제 시험부터 추가",
+];
+
+pub(super) fn rooms() -> Vec<(&'static str, Harness<'static, S>)> {
+    let enter = |v: BuildingView| {
+        let mut h = show(v);
+        h.state_mut().shell.chosen.clear();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "회의실").click();
+        h.run_steps(5);
+        h
+    };
+    vec![
+        ("room-call", enter(busy_company())),
+        ("room-talk", enter(with_meeting(&SAYS[..3]))),
+        ("room-report", enter(with_meeting(&SAYS))),
+    ]
+}
+
+fn chair(h: &Harness<'static, S>) -> Order {
+    let [BuildingOrder::On(_, o)] = &h.state().done[..] else {
+        panic!("{:?}", h.state().done)
+    };
+    o.clone()
+}
+
+#[test]
+fn calling_a_meeting_sends_topic_and_people() {
+    let mut h = rooms().remove(0).1;
+    h.set_size([1000.0, 1000.0].into());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MultilineTextInput, "전달할 내용")
+        .focus();
+    h.run_steps(2);
+    h.event(Event::Text("결제를 검토해 줘".into()));
+    h.run_steps(2);
+    // 일하는 중인 직원은 부르지 않음
+    for name in ["메밀", "콩", "두부"] {
+        h.get_by_role_and_label(Role::CheckBox, name).click();
+        h.run_steps(3);
+    }
+    h.get_by_label("보고서는 콩 직원이 정리해요");
+    h.get_by_label("소집하기").click();
+    h.run_steps(3);
+    let desks = &h.state().view.here.as_ref().unwrap().1.desks;
+    let people = vec![desks[3].employee.id.clone(), desks[6].employee.id.clone()];
+    let order = Order::Meet {
+        topic: "결제를 검토해 줘".into(),
+        people,
+        limit: 5,
+    };
+    assert_eq!(chair(&h), order);
+}
+
+#[test]
+fn opinion_goes_to_the_meeting() {
+    let mut h = rooms().remove(1).1;
+    assert!(h.query_by_label_contains("보리 직원 차례예요").is_some());
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    h.event(Event::Text("보안도 봐 줘".into()));
+    h.run_steps(2);
+    h.get_by_label("전달").click();
+    h.run_steps(3);
+    let say = dot_core::company::Chair::Say("보안도 봐 줘".into());
+    assert_eq!(chair(&h), Order::Chair(say));
+}
+
+#[test]
+fn ending_without_a_report_asks_first() {
+    let mut h = rooms().remove(1).1;
+    h.get_by_label("회의 끝내기").click();
+    h.run_steps(3);
+    assert!(h.state().done.is_empty());
+    h.get_by_label("그냥 끝내기").click();
+    h.run_steps(3);
+    assert_eq!(chair(&h), Order::Chair(dot_core::company::Chair::End));
+}
+
+#[test]
+fn report_waits_for_me_and_can_be_confirmed() {
+    let mut h = show(with_meeting(&SAYS));
+    h.state_mut().shell.chosen.clear();
+    h.run_steps(3);
+    h.get_by_label("보고서 보기").click();
+    h.run_steps(5);
+    h.get_by_label("고쳐 쓰고, 재시도만 따로 떼어 낸다");
+    h.get_by_label_contains("3번을 추천해요");
+    h.get_by_label("확인했어요").click();
+    h.run_steps(3);
+    assert_eq!(chair(&h), Order::ReadReport(1));
+}
+
+#[test]
+fn writer_brings_the_report_to_my_desk() {
+    let v = with_meeting(&SAYS);
+    let view = &v.here.as_ref().unwrap().1;
+    let places = office_view::places(&view.desks, Some(&view.meetings[0]));
+    let at = |n: usize| places.iter().find(|p| p.desk == n).unwrap().place;
+    assert_eq!(at(3), crate::art::Place::Report);
+    let v = with_meeting(&SAYS[..3]);
+    let view = &v.here.as_ref().unwrap().1;
+    let places = office_view::places(&view.desks, Some(&view.meetings[0]));
+    let at = |n: usize| places.iter().find(|p| p.desk == n).unwrap().place;
+    assert_eq!(
+        (at(3), at(5)),
+        (crate::art::Place::Meet(0), crate::art::Place::Meet(1))
+    );
 }

@@ -36,6 +36,10 @@ pub const RESTS: [(i32, i32, bool); 5] = [
     (336, 316, false),
 ];
 
+/// 회의실 의자.
+pub const CHAIRS: [(i32, i32); dot_core::meeting::SEATS] =
+    [(386, 64), (406, 64), (426, 64), (446, 64)];
+
 /// 보고하러 온 직원이 서는 곳.
 pub const REPORT: (i32, i32) = (72, 280);
 
@@ -113,6 +117,7 @@ const ME: Look = look(0x28232f, 0xf0c49a, 0x3a3f55, 0x2a2e42, 0x2a2e42, Hair::Si
 pub enum Place {
     Desk(usize),
     Rest(usize),
+    Meet(usize),
     /// 서류를 들고 내 자리 앞에 섬.
     Report,
 }
@@ -126,6 +131,8 @@ pub struct Person {
     pub place: Place,
     /// 손을 들고 나를 부름.
     pub calls: bool,
+    /// 회의에서 말하는 중.
+    pub talks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -435,13 +442,23 @@ impl Canvas {
         self.r(x, y, w, 10, 0xb98a5c);
     }
 
-    fn meeting_room(&mut self) {
+    fn meeting_room(&mut self, people: &[Person]) {
         const FRAME: u32 = 0x7f9c98;
         self.r(370, 42, 105, 112, 0xa9bab4);
         for i in 0..11 {
             self.r(370, 52 + i * 10, 105, 1, 0x9cafa9);
         }
         self.board(402, 8);
+        for p in people {
+            let Place::Meet(n) = p.place else { continue };
+            let pose = Pose {
+                sit: true,
+                raise: p.calls,
+                talk: p.talks,
+            };
+            let (x, y) = CHAIRS[n];
+            self.person(x, y, &LOOKS[p.look % LOOKS.len()], false, pose);
+        }
         self.table(384, 82, 78, 14);
         self.paper(394, 85);
         self.laptop(414, 86);
@@ -536,7 +553,7 @@ impl Canvas {
         self.side_wall(252, 56, 104);
         self.low_wall(262, 158, 32);
         self.low_wall(332, 158, 30);
-        self.meeting_room();
+        self.meeting_room(people);
 
         // 내 자리
         self.low_wall(10, 206, 96);
@@ -606,6 +623,38 @@ pub fn office(s: &Scene) -> ColorImage {
     }
     c.image()
 }
+
+/// 회의실 안. 직원들과 나. `talks`는 말하는 직원.
+pub fn meeting(w: i32, looks: &[usize], talks: Option<usize>) -> ColorImage {
+    let mut c = Canvas::new(w, MEETING, Color32::BLACK);
+    c.wall(w, 22);
+    c.r(0, 22, w, MEETING - 22, 0x8fa3a0);
+    c.board(8, 3);
+    // 칠판을 가리지 않되, 여럿이면 모두 보이게 당김
+    let left = (w - 22 * (looks.len() as i32 + 1) - 6).min(76);
+    for (n, look) in looks.iter().enumerate() {
+        let pose = Pose {
+            sit: true,
+            talk: talks == Some(n),
+            raise: false,
+        };
+        let x = left + 22 * n as i32;
+        c.person(x, 8, &LOOKS[look % LOOKS.len()], false, pose);
+    }
+    let sit = Pose {
+        sit: true,
+        ..Pose::default()
+    };
+    let me = left + 22 * looks.len() as i32;
+    c.person(me, 8, &ME, true, sit);
+    c.table(left - 8, 27, me - left + 32, 9);
+    c.paper(left + 4, 29);
+    c.laptop(left + 26, 28);
+    c.image()
+}
+
+/// 회의실 안 그림의 높이.
+pub const MEETING: i32 = 41;
 
 /// 얼굴 사진. 18×17칸.
 pub fn face(look: usize) -> ColorImage {

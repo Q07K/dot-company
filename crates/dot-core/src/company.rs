@@ -8,6 +8,7 @@ use crate::{
     employee::{Employee, EmployeeId},
     herdr::{Attached, CoreEvent, HerdrError, Line, Run, Sent, Status, Terminal},
     hooks::{Answer, AskId, HookServer, Incoming, Tokens},
+    meeting::{self, Meeting, Person, is_meeting},
     store::{CompanyFile, Store, StoreError},
 };
 use std::{
@@ -33,6 +34,8 @@ use uuid::Uuid;
 const SILENCE: Duration = Duration::from_secs(10);
 /// 결재를 기다린다는데 이만큼 결재 요청이 안 오면 도구 화면에서 답해야 함.
 const NO_CARD: Duration = Duration::from_secs(1);
+/// 회의에서 말하던 직원이 이만큼 쉬고 있으면 답 없이 멈춘 것임.
+const STOPPED: Duration = Duration::from_secs(5);
 /// 결재에 답한 뒤 상태가 바뀌지 않아도 밀린 글을 보내기까지.
 const ANSWERED: Duration = Duration::from_secs(2);
 const COLS: u16 = 120;
@@ -74,6 +77,32 @@ pub enum Order {
     },
     OpenScreen(EmployeeId),
     CloseScreen(EmployeeId),
+    /// 회의를 소집함. 퇴근한 사람은 출근시킴.
+    Meet {
+        topic: String,
+        people: Vec<EmployeeId>,
+        limit: usize,
+    },
+    /// 열린 회의에 하는 것.
+    Chair(Chair),
+    /// 보고서를 봄.
+    ReadReport(u32),
+    /// 보고서에 의견을 주고 더 논의하게 함.
+    MeetAgain {
+        number: u32,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chair {
+    Say(String),
+    Pause,
+    Resume,
+    /// 지금까지 나온 말로 보고서를 받음.
+    Conclude,
+    /// 보고서 없이 끝냄.
+    End,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +175,8 @@ pub struct View {
     pub waiting: usize,
     pub core: CoreState,
     pub save_error: Option<String>,
+    /// 오래된 것부터. 열린 회의는 많아야 하나.
+    pub meetings: Vec<Arc<Meeting>>,
 }
 
 /// 들어가지 않은 층에서 보이는 것.
@@ -165,6 +196,8 @@ pub enum Refused {
     FolderInUse,
     #[error("이미 있는 아이디예요")]
     IdTaken,
+    #[error("다른 회의가 아직 끝나지 않았어요")]
+    MeetingOpen,
     #[error("일하고 있는 직원이 있어요")]
     SomeoneIsWorking,
     #[error("herdr-core와 이어지지 않았어요")]
@@ -274,6 +307,8 @@ struct Seat {
     /// 방금 결재에 답함. 묻던 화면이 닫힐 때까지 글을 보내지 않음.
     answered: Option<Instant>,
     sending: Option<String>,
+    /// 마지막으로 받은 말이 회의 차례임. 끝나도 나에게 보고하러 오지 않음.
+    met: bool,
 }
 
 impl Seat {
@@ -290,6 +325,7 @@ impl Seat {
             outbox: VecDeque::new(),
             answered: None,
             sending: None,
+            met: false,
         }
     }
 
@@ -312,7 +348,7 @@ impl Seat {
         self.screen = ScreenWish::Closed;
         self.needs_restart = false;
         let queued = self.sending.iter().chain(&self.outbox);
-        let queued = queued.filter(|t| !is_command(t)).count();
+        let queued = queued.filter(|t| !is_command(t) && !is_meeting(t)).count();
         let taken = self.pending.len().saturating_sub(queued);
         let mut left: Vec<_> = self.pending.drain(..taken).collect();
         if self.sending.is_none() {
@@ -347,6 +383,7 @@ impl Seat {
                 doing: self.doing(),
             },
             "blocked" => Presence::Waiting,
+            "done" if self.met => Presence::Idle,
             "done" => Presence::Done,
             "error" => Presence::Trouble,
             _ => Presence::Unknown,
@@ -396,6 +433,10 @@ pub struct Company {
     met: bool,
     now: Instant,
     save_error: Option<String>,
+    meetings: Vec<Arc<Meeting>>,
+    next_meeting: u32,
+    /// 회의에서 말하던 사람이 답 없이 멈춘 때.
+    quiet: Option<Instant>,
     tx: UnboundedSender<Signal>,
     rx: UnboundedReceiver<Signal>,
 }
@@ -409,6 +450,10 @@ impl Company {
         tokens: Tokens,
     ) -> Result<Company, StoreError> {
         let file = store.load()?;
+        let (mut meetings, next_meeting) = store.meetings()?;
+        for m in &mut meetings {
+            m.trouble("앱을 껐다 켰어요".into());
+        }
         let (tx, rx) = unbounded_channel();
         let mut c = Company {
             core,
@@ -421,6 +466,9 @@ impl Company {
             met: false,
             now: Instant::now(),
             save_error: None,
+            meetings: meetings.into_iter().map(Arc::new).collect(),
+            next_meeting,
+            quiet: None,
             tx,
             rx,
         };
@@ -470,11 +518,20 @@ impl Company {
                 });
                 let text = FRESH_NOTICE.into();
                 self.record(&id, Entry::Notice { text });
+                self.with_meeting(|m| m.forget(&id));
                 self.clock_in(&id)?;
             }
             Order::ClockOut(id) => self.clock_out(&id),
             Order::Announce { text, later } => self.announce(text.trim(), later),
             Order::Say { to, text } => self.say(&to, text),
+            Order::Meet {
+                topic,
+                people,
+                limit,
+            } => self.meet(topic, &people, limit)?,
+            Order::Chair(c) => self.chair(c)?,
+            Order::ReadReport(number) => self.with_number(number, |m| m.read = true),
+            Order::MeetAgain { number, text } => self.meet_again(number, text)?,
             Order::Answer { to, ask, answer } => self.answer(&to, ask, answer),
             Order::OpenScreen(id) => {
                 if let Some(s) = self.seats.get_mut(&id).filter(|s| s.live.is_some()) {
@@ -591,6 +648,139 @@ impl Company {
         })
     }
 
+    // ------------------------------------------------ 회의
+
+    fn meet(&mut self, topic: String, ids: &[EmployeeId], limit: usize) -> Result<(), Refused> {
+        let staff = self.file.employees.iter();
+        let people: Vec<_> = staff
+            .filter(|e| ids.contains(&e.id))
+            .map(|e| Person::new(e.id.clone(), e.name.clone(), e.role.clone()))
+            .collect();
+        if topic.trim().is_empty() || !(2..=meeting::SEATS).contains(&people.len()) {
+            return Ok(());
+        }
+        if self.meetings.iter().any(|m| m.is_open()) {
+            return Err(Refused::MeetingOpen);
+        }
+        self.can_clock_in()?;
+        let m = Meeting::new(self.next_meeting, topic.trim().into(), people, limit);
+        self.next_meeting += 1;
+        let done = self.store.save_meeting(&m);
+        self.saved(done);
+        self.meetings.push(Arc::new(m));
+        self.gather()
+    }
+
+    /// 자리에 없는 사람을 출근시키고 다음 차례를 줌.
+    fn gather(&mut self) -> Result<(), Refused> {
+        let open = self.meetings.iter().find(|m| m.is_open());
+        let ids = open.map(|m| m.people.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
+        for id in ids.unwrap_or_default() {
+            self.clock_in(&id)?;
+        }
+        self.advance();
+        Ok(())
+    }
+
+    fn chair(&mut self, c: Chair) -> Result<(), Refused> {
+        match c {
+            Chair::Say(text) => self.with_meeting(|m| m.say(text)),
+            Chair::Pause => self.with_meeting(Meeting::pause),
+            Chair::Resume => {
+                self.can_clock_in()?;
+                self.with_meeting(Meeting::resume);
+                return self.gather();
+            }
+            Chair::Conclude => {
+                self.can_clock_in()?;
+                self.with_meeting(Meeting::conclude);
+                return self.gather();
+            }
+            Chair::End => {
+                self.with_meeting(Meeting::end);
+                self.drop_turn();
+            }
+        }
+        Ok(())
+    }
+
+    fn meet_again(&mut self, number: u32, text: String) -> Result<(), Refused> {
+        if self.meetings.iter().any(|m| m.is_open()) {
+            return Err(Refused::MeetingOpen);
+        }
+        self.can_clock_in()?;
+        self.with_number(number, |m| m.again(text));
+        self.gather()
+    }
+
+    fn with_meeting(&mut self, f: impl FnOnce(&mut Meeting)) {
+        if let Some(number) = self.meetings.iter().find(|m| m.is_open()).map(|m| m.number) {
+            self.with_number(number, f);
+        }
+    }
+
+    fn with_number(&mut self, number: u32, f: impl FnOnce(&mut Meeting)) {
+        let Some(m) = self.meetings.iter_mut().find(|m| m.number == number) else {
+            return;
+        };
+        let before = m.clone();
+        f(Arc::make_mut(m));
+        if *m != before {
+            let done = self.store.save_meeting(m);
+            self.saved(done);
+        }
+    }
+
+    fn advance(&mut self) {
+        let mut turn = None;
+        self.with_meeting(|m| turn = m.give());
+        let Some((to, text)) = turn else { return };
+        self.quiet = None;
+        match self.seats.get_mut(&to).filter(|s| s.live.is_some()) {
+            Some(seat) => {
+                seat.outbox.push_back(text);
+                self.send_next(&to);
+            }
+            None => self.stuck(&to, "직원이 출근하지 않았어요"),
+        }
+    }
+
+    /// 아직 보내지 않은 차례를 거둠.
+    fn drop_turn(&mut self) {
+        for seat in self.seats.values_mut() {
+            seat.outbox.retain(|t| !is_meeting(t));
+        }
+    }
+
+    fn stuck(&mut self, id: &EmployeeId, why: &str) {
+        self.with_meeting(|m| {
+            if m.speaker() == Some(id) {
+                m.trouble(format!("{} {why}", m.name(Some(id))));
+            }
+        });
+        self.drop_turn();
+    }
+
+    /// 말하던 사람이 나갔거나 답 없이 멈췄는지 봄.
+    fn watch_meeting(&mut self) {
+        let open = self.meetings.iter().find(|m| m.is_open());
+        let Some((id, busy)) = open.and_then(|m| Some((m.speaker()?.clone(), m.busy().is_some())))
+        else {
+            return;
+        };
+        let live = self.seats.get(&id).and_then(|s| s.live.as_ref());
+        let Some(live) = live else {
+            return self.stuck(&id, "직원이 퇴근했어요");
+        };
+        let state = live.status.as_ref().map(|s| s.state.as_str());
+        if !busy || !matches!(state, Some("idle" | "done")) {
+            self.quiet = None;
+        } else if self.now >= *self.quiet.get_or_insert(self.now) + STOPPED {
+            self.quiet = None;
+            self.stuck(&id, "직원이 말하다 멈췄어요");
+        }
+    }
+
     // ------------------------------------------------ 말과 답
 
     fn announce(&mut self, text: &str, later: bool) {
@@ -672,6 +862,9 @@ impl Company {
         // 층을 닫았다 다시 열어도 화면이 이미 되돌린 번호와 겹치지 않게 함
         static COUNT: AtomicU64 = AtomicU64::new(1);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        if is_meeting(&text) {
+            return self.stuck(id, &format!("직원에게 차례가 가지 않았어요. {why}"));
+        }
         let Some(seat) = self.seats.get_mut(id) else {
             return;
         };
@@ -754,8 +947,12 @@ impl Company {
             CoreEvent::Status { address, status } => {
                 let now = self.now;
                 if let Some((id, s)) = self.at(&address) {
+                    let failed = status.as_ref().is_some_and(|s| s.state == "error");
                     s.set_status(status, now);
                     let id = id.clone();
+                    if failed {
+                        self.stuck(&id, "직원에게 문제가 생겼어요");
+                    }
                     self.send_next(&id);
                 }
             }
@@ -840,12 +1037,22 @@ impl Company {
                     Hook::Prompt { text } => {
                         seat.close(Why::Command);
                         seat.pending.retain(|p| !text.contains(p.trim()));
+                        seat.met = is_meeting(text);
                     }
                     Hook::Said { .. } => seat.close(Why::Command),
                     Hook::Other => return,
                     _ => {}
                 }
+                let mut said = false;
+                self.with_meeting(|m| match &call.hook {
+                    Hook::Prompt { text } => m.prompted(&employee, text),
+                    Hook::Stopped { last } => said = m.stopped(&employee, last.as_deref()),
+                    _ => {}
+                });
                 self.record(&employee, Entry::Hook(call.hook));
+                if said {
+                    self.advance();
+                }
             }
             Incoming::Ask {
                 employee,
@@ -915,6 +1122,7 @@ impl Company {
         for id in free {
             self.send_next(&id);
         }
+        self.watch_meeting();
     }
 
     fn signal(&mut self, s: Signal) {
@@ -1012,11 +1220,17 @@ impl Company {
             name: self.file.name.clone(),
             folder: self.file.folder.clone(),
             notes: self.file.notes.clone(),
-            waiting: desks.iter().filter(|d| is_waiting(&d.presence)).count(),
+            waiting: desks.iter().filter(|d| is_waiting(&d.presence)).count() + self.calls(),
             desks,
             core: self.state,
             save_error: self.save_error.clone(),
+            meetings: self.meetings.clone(),
         }
+    }
+
+    /// 나를 기다리는 회의.
+    fn calls(&self) -> usize {
+        self.meetings.iter().filter(|m| m.calls_me()).count()
     }
 
     pub fn counts(&self) -> Counts {
@@ -1028,7 +1242,7 @@ impl Company {
         let working = |p: &&Presence| matches!(p, Presence::Working { .. });
         Counts {
             name: self.file.name.clone(),
-            waiting: all.iter().filter(|p| is_waiting(p)).count(),
+            waiting: all.iter().filter(|p| is_waiting(p)).count() + self.calls(),
             working: all.iter().filter(working).count(),
             staff: all.len(),
         }

@@ -15,6 +15,7 @@ fn someone(desk: usize, place: Place) -> Person {
         desk,
         place,
         calls: false,
+        talks: false,
     }
 }
 

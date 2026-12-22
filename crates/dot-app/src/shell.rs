@@ -2,7 +2,8 @@
 
 use crate::{
     chat_view::{self, ChatAction, Talk, chat},
-    office_view::{self, Click, Office, Sign, Wait, portrait, waits},
+    office_view::{self, Click, Office, Sign, Wait, brings_report, portrait, waits},
+    room_view::{self, Room, RoomAction, room},
     theme::{
         self, CARD, GREEN, INK, MIST, MUTED, NIGHT, PAPER, RED, SAND, SHADE, TEAL, YELLOW, small,
     },
@@ -12,6 +13,7 @@ use dot_core::{
     building::{BuildingOrder, BuildingView, FloorId, FloorView},
     company::{CoreState, Desk, Order, Presence, ScreenWish, View},
     employee::EmployeeId,
+    meeting::{Meeting, Pause},
 };
 use eframe::egui::{
     Align, Align2, Color32, FontId, Frame, Id, Label, Layout, Margin, Modal, Panel, Rect, Response,
@@ -90,6 +92,7 @@ pub struct Shell {
     pub(crate) hire: Option<HireForm>,
     edit: Option<EditCompany>,
     announce: Option<Announce>,
+    pub(crate) rooms: HashMap<FloorId, Room>,
     /// 붙어 있는 도구 화면. 앱이 채움.
     pub tool: Option<(Who, ToolScreen)>,
     /// 거절된 명령의 까닭.
@@ -208,6 +211,11 @@ impl Shell {
                             later: true,
                         });
                     }
+                    if let Some((floor, _)) = v.here.as_ref().filter(|(_, v)| !v.desks.is_empty())
+                        && theme::button(ui, "회의실", CARD).clicked()
+                    {
+                        self.enter_room(floor);
+                    }
                     if theme::button(ui, "회사 들이기", CARD).clicked() {
                         self.move_in = Some(MoveIn::default());
                     }
@@ -239,7 +247,13 @@ impl Shell {
         let whole = ui.available_width();
         let chosen = self.desk(floor, view);
         let look = chosen.and_then(|c| view.desks.iter().position(|d| std::ptr::eq(d, c)));
-        if let (Some(desk), Some(look)) = (chosen, look) {
+        let meeting = room_view::current(view).map(|m| &**m);
+        let inside = self.rooms.get(floor).is_some_and(|r| r.open);
+        if inside && chosen.is_none() && !view.desks.is_empty() {
+            side(ui, CHAT, theme::line(), |ui| {
+                self.room(ui, floor, view, out)
+            });
+        } else if let (Some(desk), Some(look)) = (chosen, look) {
             let wide = if self.large { f32::INFINITY } else { CHAT };
             side(ui, wide, theme::line(), |ui| {
                 self.talk(ui, floor, desk, look, out)
@@ -272,8 +286,13 @@ impl Shell {
             me: first.then_some("첫 직원을 뽑아 볼까요?"),
             first_desk: first,
             dark: false,
+            meeting,
         };
         match self.office.ui(ui, whole, &view.desks, look, sign) {
+            Some(Click::Person(n)) if meeting.is_some_and(|m| brings_report(m, &view.desks[n])) => {
+                self.enter_room(floor);
+            }
+            Some(Click::MeetingRoom) => self.enter_room(floor),
             Some(Click::Person(n)) => {
                 let id = view.desks[n].employee.id.clone();
                 self.chosen.insert(floor.clone(), id);
@@ -332,6 +351,26 @@ impl Shell {
         out.push(BuildingOrder::On(floor.clone(), order));
     }
 
+    fn enter_room(&mut self, floor: &FloorId) {
+        self.chosen.remove(floor);
+        self.rooms.entry(floor.clone()).or_default().open = true;
+    }
+
+    fn room(&mut self, ui: &mut Ui, floor: &FloorId, view: &View, out: &mut Vec<BuildingOrder>) {
+        let r = self.rooms.entry(floor.clone()).or_default();
+        match ui
+            .push_id(("room", floor.as_str()), |ui| room(ui, view, r))
+            .inner
+        {
+            RoomAction::None => {}
+            RoomAction::Leave => r.open = false,
+            RoomAction::Order(o) => out.push(BuildingOrder::On(floor.clone(), o)),
+            RoomAction::Visit(id) => {
+                self.chosen.insert(floor.clone(), id);
+            }
+        }
+    }
+
     /// 나를 기다리는 일과 직원들.
     fn list(&mut self, ui: &mut Ui, v: &BuildingView, floor: &FloorId, view: &View) {
         Panel::bottom("list foot")
@@ -351,14 +390,21 @@ impl Shell {
                 }
             });
         let mut open = None;
+        let mut enter = false;
+        let meeting = room_view::current(view);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             theme::keep_bar_room(ui);
             let desks = || view.desks.iter().enumerate();
             let waiting: Vec<_> = desks()
                 .filter_map(|(n, d)| Some((n, d, waits(d)?)))
                 .collect();
-            heading(ui, "나를 기다리는 일", waiting.len());
-            if waiting.is_empty() {
+            let calls = meeting.filter(|m| m.calls_me());
+            let count = waiting.len() + calls.iter().count();
+            heading(ui, "나를 기다리는 일", count);
+            if let Some(m) = calls {
+                enter |= meeting_card(ui, view, m);
+            }
+            if count == 0 {
                 ui.label(small("지금은 없어요").color(MUTED));
             }
             for (n, d, w) in waiting {
@@ -367,7 +413,9 @@ impl Shell {
                 }
             }
             type Is = fn(&Presence) -> bool;
-            let groups: [(&str, Is); 3] = [
+            let meets = |d: &Desk| meeting.is_some_and(|m| m.is_open() && m.has(&d.employee.id));
+            let groups: [(&str, Is); 4] = [
+                ("회의 중", |_| true),
                 ("일하는 중", |p| {
                     !matches!(p, Presence::Idle | Presence::Out)
                 }),
@@ -377,6 +425,7 @@ impl Shell {
             for (name, is) in groups {
                 let here: Vec<_> = desks()
                     .filter(|(_, d)| waits(d).is_none() && is(&d.presence))
+                    .filter(|(_, d)| meets(d) == (name == "회의 중"))
                     .collect();
                 if here.is_empty() {
                     continue;
@@ -392,6 +441,9 @@ impl Shell {
         });
         if let Some(d) = open {
             self.chosen.insert(floor.clone(), d.employee.id.clone());
+        }
+        if enter {
+            self.enter_room(floor);
         }
     }
 
@@ -538,7 +590,8 @@ impl Shell {
                 .labelled_by(label.id);
                 let text = format!("출근한 직원 {here}명에게 지금 채팅으로 전해요");
                 ui.label(small(text).color(MUTED));
-                ui.checkbox(&mut a.later, small("다음에 출근하는 직원에게도 알리기"));
+                let font = FontId::proportional(theme::SMALL);
+                theme::check(ui, &mut a.later, "다음에 출근하는 직원에게도 알리기", font);
                 let text = if a.later {
                     format!("퇴근한 직원 {away}명은 출근할 때 받아요. 회사 정보에서 지울 수 있어요")
                 } else {
@@ -620,7 +673,8 @@ fn top(ui: &mut Ui, v: &BuildingView) {
                     Some((_, here)) => {
                         let busy = |d: &&Desk| matches!(d.presence, Presence::Working { .. });
                         let busy = here.desks.iter().filter(busy).count();
-                        let waiting = here.desks.iter().filter(|d| waits(d).is_some()).count();
+                        let waiting = here.desks.iter().filter(|d| waits(d).is_some()).count()
+                            + here.meetings.iter().filter(|m| m.calls_me()).count();
                         format!(
                             "직원 {}명 · 일하는 중 {busy} · 나를 기다리는 일 {waiting}",
                             here.desks.len()
@@ -696,6 +750,40 @@ fn ask_card(ui: &mut Ui, look: usize, d: &Desk, w: Wait) -> bool {
         let right = Layout::right_to_left(Align::Center);
         let size = vec2(ui.available_width(), 32.0);
         ui.allocate_ui_with_layout(size, right, |ui| theme::button(ui, word, fill).clicked())
+            .inner
+    });
+    card.inner
+}
+
+/// 온 보고서나 멈춘 회의. 버튼을 누르면 true.
+fn meeting_card(ui: &mut Ui, view: &View, m: &Meeting) -> bool {
+    let (kind, text, word) = match (&m.report, &m.pause) {
+        (Some(r), _) if !r.title.is_empty() => ("검토 보고서", r.title.as_str(), "보고서 보기"),
+        (Some(_), _) => ("검토 보고서", m.topic.as_str(), "보고서 보기"),
+        (None, Some(Pause::Trouble(why))) => ("회의가 멈췄어요", why.as_str(), "회의실 가기"),
+        _ => ("회의", m.topic.as_str(), "회의실 가기"),
+    };
+    let writer = m.people.first().map(|p| &p.id);
+    let look = view
+        .desks
+        .iter()
+        .position(|d| Some(&d.employee.id) == writer);
+    let card = theme::boxed(CARD).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            portrait(ui, look.unwrap_or(0), 2.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(theme::bold("회의실"));
+                    ui.label(small(kind).color(MUTED));
+                });
+                let line = text.lines().next().unwrap_or_default();
+                ui.add(Label::new(line).truncate());
+            });
+        });
+        let right = Layout::right_to_left(Align::Center);
+        let size = vec2(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(size, right, |ui| theme::button(ui, word, GREEN).clicked())
             .inner
     });
     card.inner
