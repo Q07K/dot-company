@@ -70,7 +70,7 @@ pub struct Step {
     pub done: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Chat {
     pub items: Vec<Item>,
     /// 받는 중인 말: 항목 자리와 조각들.

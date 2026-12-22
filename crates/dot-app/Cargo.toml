@@ -20,4 +20,5 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 [dev-dependencies]
 egui_kittest = { version = "=0.38.1", features = ["wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"
 uuid.workspace = true

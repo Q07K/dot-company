@@ -101,7 +101,7 @@ pub struct Unsent {
     pub why: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Desk {
     pub employee: Employee,
     pub presence: Presence,
@@ -123,7 +123,7 @@ pub enum CoreState {
     Missing,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub name: String,
     pub folder: PathBuf,

@@ -96,7 +96,7 @@ pub enum BuildingOrder {
     On(FloorId, Order),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FloorView {
     pub floor: Floor,
     pub name: String,
@@ -107,7 +107,7 @@ pub struct FloorView {
     pub broken: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildingView {
     pub floors: Vec<FloorView>,
     /// 들어가 있는 층. 열지 못한 층일 수도 있음.
@@ -496,6 +496,11 @@ impl Building {
             at: self.file.last.clone(),
             here,
         }
+    }
+
+    /// 들어가 있는 층.
+    pub fn at(&self) -> Option<&FloorId> {
+        self.file.last.as_ref()
     }
 
     /// 들어가 있는 층의 직원만. 기다리는 동안 건물을 붙잡지 않게 따로 돌릴 것을 돌려줌.

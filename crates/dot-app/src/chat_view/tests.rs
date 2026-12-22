@@ -1,0 +1,255 @@
+use super::*;
+use dot_core::{
+    chat::{Chat, Entry},
+    claude::{Ask, Change, Hook},
+    company::{Unsent, Why},
+    employee::{Employee, EmployeeId},
+};
+use eframe::egui::{Event, ImeEvent, Key, Modifiers, accesskit::Role};
+use egui_kittest::{Harness, kittest::Queryable};
+use std::sync::Arc;
+
+pub(crate) fn desk(entries: &[Entry]) -> Desk {
+    let mut chat = Chat::default();
+    entries.iter().for_each(|e| chat.apply(e));
+    let id = EmployeeId::new("ssuk").unwrap();
+    Desk {
+        employee: Employee::new(id, "쑥".into(), "개발자".into()),
+        presence: Presence::Idle,
+        chat: Arc::new(chat),
+        pending: vec![],
+        screen: ScreenWish::Closed,
+        unsent: vec![],
+        needs_restart: false,
+        failed: None,
+    }
+}
+
+pub(crate) fn edit_request(id: AskId) -> Entry {
+    Entry::Asked {
+        id,
+        ask: Ask {
+            tool: "Edit".into(),
+            change: Change::Edit {
+                file: r"C:\work\calc.py".into(),
+                old: "def add(a, b):\n    return a - b".into(),
+                new: "def add(a, b):\n    return a + b".into(),
+                everywhere: false,
+            },
+        },
+    }
+}
+
+struct S {
+    desk: Desk,
+    talk: Talk,
+    done: Vec<ChatAction>,
+}
+
+type H = Harness<'static, S>;
+
+fn show(desk: Desk) -> H {
+    let state = S {
+        desk,
+        talk: Talk::default(),
+        done: vec![],
+    };
+    let mut h = Harness::builder()
+        .with_size([700.0, 600.0])
+        .with_step_dt(0.02)
+        .with_context_setup(crate::theme::set)
+        .build_ui_state(
+            |ui, s: &mut S| {
+                let a = chat(ui, &s.desk, &mut s.talk, None);
+                if a != ChatAction::None {
+                    s.done.push(a);
+                }
+            },
+            state,
+        );
+    h.run_steps(2);
+    h
+}
+
+fn type_in(h: &mut H, text: &str) {
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    h.event(Event::Text(text.into()));
+    h.run_steps(1);
+}
+
+fn preedit(text: &str) -> Event {
+    Event::Ime(ImeEvent::Preedit {
+        text: text.into(),
+        active_range_chars: None,
+    })
+}
+
+#[test]
+fn enter_sends_and_shift_enter_does_not() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "하나");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    h.run_steps(1);
+    h.event(Event::Text("둘".into()));
+    h.run_steps(1);
+    assert!(h.state().done.is_empty());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().done, [ChatAction::Say("하나\n둘".into())]);
+    assert_eq!(h.state().talk.draft, "");
+    // 빈 칸에서는 보내지 않음
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().done.len(), 1);
+    assert_eq!(h.state().talk.draft, "");
+}
+
+#[test]
+fn enter_while_composing_does_not_send() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "안녕");
+    h.event(preedit("가"));
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(1);
+    assert!(h.state().done.is_empty());
+    // 글자가 확정되며 같이 온 엔터는 마지막 글자까지 보냄
+    h.event(Event::Ime(ImeEvent::Commit("가".into())));
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().done, [ChatAction::Say("안녕가".into())]);
+}
+
+#[test]
+fn allow_needs_a_click() {
+    let id = AskId(uuid::Uuid::new_v4());
+    let mut h = show(desk(&[edit_request(id)]));
+    h.run_steps(30);
+    for _ in 0..12 {
+        for k in [Key::Enter, Key::Space, Key::Y, Key::Tab] {
+            h.key_press(k);
+            h.run_steps(1);
+        }
+    }
+    let answered = |h: &H| {
+        let done = h.state().done.iter();
+        done.filter(|a| matches!(a, ChatAction::Answer(..))).count()
+    };
+    assert_eq!(answered(&h), 0);
+    h.get_by_label("허용").click();
+    h.run_steps(2);
+    assert_eq!(answered(&h), 1);
+    assert_eq!(
+        h.state().done.last(),
+        Some(&ChatAction::Answer(id, Answer::Allow))
+    );
+}
+
+#[test]
+fn fresh_card_ignores_clicks() {
+    let mut h = show(desk(&[]));
+    let id = AskId(uuid::Uuid::new_v4());
+    h.state_mut().desk = desk(&[edit_request(id)]);
+    h.run_steps(3);
+    h.get_by_label("허용").click();
+    h.run_steps(1);
+    assert!(h.state().done.is_empty());
+    h.run_steps(30);
+    h.get_by_label("허용").click();
+    h.run_steps(1);
+    assert_eq!(h.state().done, [ChatAction::Answer(id, Answer::Allow)]);
+}
+
+#[test]
+fn next_card_ignores_a_double_click() {
+    let [a, b] = [(), ()].map(|()| AskId(uuid::Uuid::new_v4()));
+    let mut h = show(desk(&[edit_request(a), edit_request(b)]));
+    h.run_steps(30);
+    h.get_all_by_label("허용").next().unwrap().click();
+    h.run_steps(1);
+    assert_eq!(h.state().done, [ChatAction::Answer(a, Answer::Allow)]);
+    h.state_mut().desk = desk(&[edit_request(b)]);
+    h.run_steps(1);
+    h.get_by_label("허용").click();
+    h.run_steps(1);
+    assert_eq!(h.state().done.len(), 1);
+}
+
+#[test]
+fn deny_sends_reason() {
+    let id = AskId(uuid::Uuid::new_v4());
+    let mut h = show(desk(&[edit_request(id)]));
+    h.run_steps(30);
+    h.get_by_role(Role::TextInput).focus();
+    h.run_steps(2);
+    h.event(Event::Text("테스트부터".into()));
+    h.run_steps(1);
+    h.get_by_label("거절").click();
+    h.run_steps(2);
+    let message = Some("테스트부터".into());
+    assert_eq!(
+        h.state().done,
+        [ChatAction::Answer(id, Answer::Deny { message })]
+    );
+}
+
+#[test]
+fn answered_card_has_no_buttons() {
+    let id = AskId(uuid::Uuid::new_v4());
+    let answer = Answered::Elsewhere;
+    let h = show(desk(&[edit_request(id), Entry::Answered { id, answer }]));
+    h.get_by_label("도구 화면에서 답했어요");
+    assert!(h.query_by_label("허용").is_none());
+    assert!(h.query_by_label("거절").is_none());
+}
+
+#[test]
+fn unsent_text_returns_to_draft() {
+    let mut h = show(desk(&[]));
+    type_in(&mut h, "새 글");
+    let unsent = |number, text: &str| Unsent {
+        number,
+        text: text.into(),
+        why: "결재를 기다리는 중이에요".into(),
+    };
+    h.state_mut().desk.unsent = vec![unsent(1, "하나"), unsent(2, "둘")];
+    h.run_steps(3);
+    assert_eq!(h.state().talk.draft, "하나\n둘\n새 글");
+    h.get_by_label("결재를 기다리는 중이에요");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().talk.draft, "");
+    assert!(h.query_by_label("결재를 기다리는 중이에요").is_none());
+}
+
+#[test]
+fn absent_employee_can_be_clocked_in() {
+    let mut d = desk(&[]);
+    d.presence = Presence::Trouble;
+    d.failed = Some("No conversation found".into());
+    let mut h = show(d);
+    h.get_by_label("No conversation found");
+    h.get_by_label("새 대화로 출근").click();
+    h.run_steps(2);
+    h.get_by_label("다시 출근").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().done,
+        [ChatAction::StartFresh, ChatAction::ClockIn]
+    );
+}
+
+#[test]
+fn talk_is_shown() {
+    let prompt = Entry::Hook(Hook::Prompt {
+        text: "고쳐 줘".into(),
+    });
+    let mut d = desk(&[prompt]);
+    d.pending = vec!["하나 더".into()];
+    d.screen = ScreenWish::Open { why: Why::Command };
+    let h = show(d);
+    h.get_by_label("고쳐 줘");
+    h.get_by_label("하나 더");
+    h.get_by_label("닫기");
+}
