@@ -30,7 +30,8 @@ pub(crate) fn building(at: u32, desk: Desk) -> BuildingView {
             closed: false,
         },
         name: name.into(),
-        theme: String::new(),
+        // `shots`를 다른 테마로도 그려 볼 수 있게 함
+        theme: std::env::var("DOT_THEME").unwrap_or_default(),
         waiting,
         working: 0,
         staff: 1,

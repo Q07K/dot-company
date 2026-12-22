@@ -2,7 +2,7 @@
 type: idea
 status: 아이디어
 created: 2026-12-22
-related: [shared/design/office-screen.md, shared/design/floors.md, shared/conventions/screen-parts.md]
+related: [shared/design/themes.md, shared/design/office-screen.md, shared/design/floors.md, shared/conventions/screen-parts.md]
 tags: [테마, 화면]
 ---
 
