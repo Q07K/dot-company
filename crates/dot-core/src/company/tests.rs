@@ -1,0 +1,629 @@
+use super::*;
+use crate::{
+    chat::Item,
+    claude::{HookCall, parse_hook},
+    herdr::Status,
+};
+use serde_json::{Value, json};
+use std::{path::Path, sync::Mutex};
+use tokio::sync::{mpsc::unbounded_channel, oneshot};
+
+/// 부른 것을 적고, 정해 둔 답을 주는 core.
+#[derive(Default)]
+pub(crate) struct FakeCore {
+    pub runs: Mutex<Vec<Run>>,
+    pub sent: Mutex<Vec<String>>,
+    pub killed: Mutex<Vec<String>>,
+    pub run_fails: Mutex<Option<String>>,
+    pub send_fails: Mutex<bool>,
+    pub screen: Mutex<String>,
+}
+
+#[async_trait::async_trait]
+impl Core for FakeCore {
+    async fn run(&self, run: Run) -> Result<String, HerdrError> {
+        self.runs.lock().unwrap().push(run);
+        match self.run_fails.lock().unwrap().clone() {
+            Some(message) => Err(HerdrError::Rpc { code: -1, message }),
+            None => Ok("t1".into()),
+        }
+    }
+    async fn send(&self, _: &str, text: &str) -> Result<Sent, HerdrError> {
+        self.sent.lock().unwrap().push(text.into());
+        let started = !*self.send_fails.lock().unwrap();
+        Ok(Sent { started })
+    }
+    async fn read(&self, _: &str) -> Result<String, HerdrError> {
+        Ok(self.screen.lock().unwrap().clone())
+    }
+    async fn kill(&self, name: &str) -> Result<(), HerdrError> {
+        self.killed.lock().unwrap().push(name.into());
+        Ok(())
+    }
+    async fn remove(&self, _: &str) -> Result<(), HerdrError> {
+        Ok(())
+    }
+    async fn attach(&self, _: &str, _: u16, _: u16) -> Result<Attached, HerdrError> {
+        Err(HerdrError::Lost)
+    }
+}
+
+pub(crate) fn id(s: &str) -> EmployeeId {
+    EmployeeId::new(s).unwrap()
+}
+pub(crate) fn hire(s: &str) -> Order {
+    Order::Hire {
+        id: id(s),
+        name: "쑥".into(),
+        role: "개발자".into(),
+    }
+}
+pub(crate) fn terminal(name: &str, state: Option<&str>) -> Terminal {
+    Terminal {
+        address: "t1".into(),
+        name: Some(name.into()),
+        live: true,
+        status: state.map(status),
+        labels: Default::default(),
+    }
+}
+fn status(state: &str) -> Status {
+    Status {
+        state: state.into(),
+        kind: None,
+        msg: None,
+    }
+}
+
+struct Bench {
+    dir: tempfile::TempDir,
+    core: Arc<FakeCore>,
+    c: Company,
+    start: Instant,
+    at: Duration,
+}
+
+impl Bench {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let store = Store::open(dir.path().join("floor")).unwrap();
+        let file = CompanyFile {
+            name: "도토리상점".into(),
+            folder: work,
+            ..CompanyFile::default()
+        };
+        store.save(&file).unwrap();
+        Self::on(dir, None).await
+    }
+
+    async fn on(dir: tempfile::TempDir, port: Option<u16>) -> Self {
+        let core = Arc::new(FakeCore::default());
+        let store = Store::open(dir.path().join("floor")).unwrap();
+        let (tx, _) = unbounded_channel();
+        let tokens = Tokens::default();
+        let hooks = HookServer::start(port, tokens.clone(), tx).await.unwrap();
+        let c = Company::new(core.clone(), store, hooks, tokens).unwrap();
+        let (start, at) = (Instant::now(), Duration::ZERO);
+        Self {
+            dir,
+            core,
+            c,
+            start,
+            at,
+        }
+    }
+
+    /// 앱을 껐다가 다시 켬.
+    async fn restart(self, port: Option<u16>) -> Self {
+        let Self { dir, c, .. } = self;
+        drop(c);
+        Self::on(dir, port).await
+    }
+
+    /// 채용하고 출근해 idle이 된 쑥.
+    async fn with_ssuk() -> Self {
+        let mut b = Self::new().await;
+        b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+        b.c.order(hire("ssuk")).await.unwrap();
+        b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+        b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
+            .await;
+        b.status("idle").await;
+        b.settle().await;
+        b
+    }
+
+    /// 뒤에서 하던 일이 끝나게 함.
+    async fn settle(&mut self) {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        self.c.tick(self.start + self.at).await;
+    }
+
+    async fn at(&mut self, ms: u64) {
+        self.at = Duration::from_millis(ms);
+        self.settle().await;
+    }
+
+    async fn status(&mut self, s: &str) {
+        self.c
+            .on_core(CoreEvent::Status {
+                address: "t1".into(),
+                status: Some(status(s)),
+            })
+            .await;
+    }
+
+    async fn say(&mut self, text: &str) {
+        self.c
+            .order(Order::Say {
+                to: id("ssuk"),
+                text: text.into(),
+            })
+            .await
+            .unwrap();
+        self.settle().await;
+    }
+
+    fn call(&self, event: &str, more: Value) -> HookCall {
+        let mut v = json!({"session_id": self.desk().employee.session, "hook_event_name": event});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        parse_hook(v.to_string().as_bytes()).unwrap()
+    }
+
+    async fn hook(&mut self, event: &str, more: Value) {
+        let call = self.call(event, more);
+        let employee = id("ssuk");
+        self.c.on_hook(Incoming::Hook { employee, call }).await;
+    }
+
+    async fn ask(&mut self, tool: &str) -> (AskId, oneshot::Receiver<Answer>) {
+        let more = json!({"tool_name": tool, "tool_input": {"command": "npm install"}});
+        let call = self.call("PermissionRequest", more);
+        let Hook::Ask(ask) = call.hook else { panic!() };
+        let (reply, answer) = oneshot::channel();
+        let ask_id = AskId(Uuid::new_v4());
+        self.c
+            .on_hook(Incoming::Ask {
+                employee: id("ssuk"),
+                session: call.session,
+                id: ask_id,
+                ask,
+                reply,
+            })
+            .await;
+        (ask_id, answer)
+    }
+
+    async fn answer(&mut self, ask: AskId, answer: Answer) {
+        let to = id("ssuk");
+        self.c
+            .order(Order::Answer { to, ask, answer })
+            .await
+            .unwrap();
+    }
+
+    fn desk(&self) -> Desk {
+        self.c.view().desks.remove(0)
+    }
+
+    fn unsent(&self) -> Vec<String> {
+        self.desk().unsent.into_iter().map(|u| u.text).collect()
+    }
+
+    fn saved(&self) -> Employee {
+        let store = Store::open(self.dir.path().join("floor")).unwrap();
+        store.load().unwrap().employees.remove(0)
+    }
+
+    fn argv(&self) -> Vec<String> {
+        self.core.runs.lock().unwrap().last().unwrap().argv.clone()
+    }
+}
+
+const NO_BUTTONS: ScreenWish = ScreenWish::Open {
+    why: Why::NoButtons,
+};
+const COMMAND: ScreenWish = ScreenWish::Open { why: Why::Command };
+
+#[tokio::test]
+async fn hire_and_clock_in() {
+    let mut b = Bench::new().await;
+    // core와 이어지기 전에는 출근할 수 없음
+    b.c.order(hire("ssuk")).await.unwrap();
+    assert_eq!(b.desk().presence, Presence::Out);
+    assert_eq!(
+        b.c.order(Order::ClockIn(id("ssuk"))).await,
+        Err(Refused::CoreMissing)
+    );
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    assert_eq!(b.desk().presence, Presence::Starting);
+    b.settle().await;
+    let run = b.core.runs.lock().unwrap().remove(0);
+    assert_eq!(run.name, "dot-ssuk");
+    assert_eq!(run.cwd, b.dir.path().join("work"));
+    assert_eq!(run.labels["dot"], "ssuk");
+    b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
+        .await;
+    b.status("working").await;
+    assert!(matches!(b.desk().presence, Presence::Working { .. }));
+    assert!(!b.saved().has_talked);
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    assert!(b.saved().has_talked);
+}
+
+#[tokio::test]
+async fn same_id_is_refused() {
+    let mut b = Bench::new().await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    assert_eq!(b.c.order(hire("ssuk")).await, Err(Refused::IdTaken));
+    assert_eq!(b.c.view().desks.len(), 1);
+}
+
+#[tokio::test]
+async fn missing_folder_is_refused() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    std::fs::remove_dir(b.dir.path().join("work")).unwrap();
+    assert_eq!(
+        b.c.order(Order::ClockIn(id("ssuk"))).await,
+        Err(Refused::FolderMissing)
+    );
+}
+
+#[tokio::test]
+async fn restart_reconnects_live_employee() {
+    let mut b = Bench::with_ssuk().await;
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    let mut b = b.restart(None).await;
+    let snapshot = CoreEvent::Snapshot(vec![terminal("dot-ssuk", Some("idle"))]);
+    b.c.on_core(snapshot.clone()).await;
+    b.c.on_core(CoreEvent::Lost).await;
+    assert_eq!(b.desk().presence, Presence::Unknown);
+    b.c.on_core(snapshot).await;
+    let d = b.desk();
+    assert_eq!(d.presence, Presence::Idle);
+    // 연결이 끊겼다 이어진 것은 앱을 다시 켠 것이 아니라 알림이 늘지 않음
+    assert!(
+        matches!(&d.chat.items[..], [Item::Me { text }, Item::Notice { .. }] if text == "안녕")
+    );
+}
+
+#[tokio::test]
+async fn stored_open_ask_is_closed_on_load() {
+    let mut b = Bench::with_ssuk().await;
+    b.ask("Bash").await;
+    assert!(b.desk().chat.open_ask().is_some());
+    let b = b.restart(None).await;
+    assert_eq!(b.desk().chat.open_ask(), None);
+    let b = b.restart(None).await;
+    assert_eq!(b.desk().chat.items.len(), 1);
+}
+
+#[tokio::test]
+async fn blocked_after_restart_opens_screen() {
+    let mut b = Bench::with_ssuk().await;
+    b.ask("Bash").await;
+    let mut b = b.restart(None).await;
+    let snapshot = CoreEvent::Snapshot(vec![terminal("dot-ssuk", Some("blocked"))]);
+    b.c.on_core(snapshot).await;
+    b.at(900).await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+    assert_eq!(b.desk().presence, Presence::Waiting);
+    b.at(1100).await;
+    assert_eq!(b.desk().screen, NO_BUTTONS);
+    // 사람이 닫으면 같은 일로 다시 열지 않음
+    b.c.order(Order::CloseScreen(id("ssuk"))).await.unwrap();
+    b.at(3000).await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+}
+
+#[tokio::test]
+async fn failed_start_shows_reason() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    *b.core.screen.lock().unwrap() = "No conversation found with session ID\n\n".into();
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
+        .await;
+    b.c.on_core(CoreEvent::Finished {
+        address: "t1".into(),
+    })
+    .await;
+    b.settle().await;
+    let d = b.desk();
+    assert_eq!(d.presence, Presence::Trouble);
+    assert_eq!(
+        d.failed.as_deref(),
+        Some("No conversation found with session ID")
+    );
+    b.at(60_000).await;
+    assert_eq!(b.core.runs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn run_error_shows_reason() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    *b.core.run_fails.lock().unwrap() = Some("claude not found".into());
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    assert_eq!(b.desk().failed.as_deref(), Some("claude not found"));
+    *b.core.run_fails.lock().unwrap() = None;
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    assert_eq!(b.desk().presence, Presence::Starting);
+}
+
+#[tokio::test]
+async fn start_fresh_uses_new_session() {
+    let mut b = Bench::with_ssuk().await;
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    let old = b.desk().employee.session;
+    b.c.on_core(CoreEvent::Finished {
+        address: "t1".into(),
+    })
+    .await;
+    b.c.order(Order::StartFresh(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    let argv = b.argv();
+    assert_eq!(argv[1], "--session-id");
+    assert_ne!(argv[2], old.to_string());
+    assert_eq!(argv[2], b.saved().session.to_string());
+    assert!(matches!(
+        b.desk().chat.items.last(),
+        Some(Item::Notice { .. })
+    ));
+}
+
+#[tokio::test]
+async fn clock_out_then_in_resumes() {
+    let mut b = Bench::with_ssuk().await;
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    b.c.order(Order::ClockOut(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    assert_eq!(*b.core.killed.lock().unwrap(), ["dot-ssuk"]);
+    b.c.on_core(CoreEvent::Finished {
+        address: "t1".into(),
+    })
+    .await;
+    assert_eq!(b.desk().presence, Presence::Out);
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    assert_eq!(b.argv()[1], "--resume");
+}
+
+#[tokio::test]
+async fn answered_in_terminal_closes_card() {
+    let mut b = Bench::with_ssuk().await;
+    let (ask, _answer) = b.ask("Bash").await;
+    assert_eq!(b.desk().presence, Presence::Waiting);
+    assert_eq!(b.c.view().waiting, 1);
+    b.c.on_hook(Incoming::AskGone {
+        employee: id("ssuk"),
+        id: ask,
+    })
+    .await;
+    let d = b.desk();
+    assert_eq!(d.chat.open_ask(), None);
+    assert!(matches!(
+        d.chat.items.last(),
+        Some(Item::Asked {
+            answer: Some(Answered::Elsewhere),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn answer_reaches_the_tool() {
+    let mut b = Bench::with_ssuk().await;
+    let (ask, answer) = b.ask("Bash").await;
+    b.status("blocked").await;
+    b.at(5000).await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+    b.answer(ask, Answer::Allow).await;
+    assert_eq!(answer.await.unwrap(), Answer::Allow);
+    assert_eq!(b.desk().chat.open_ask(), None);
+    // 답한 직후 상태가 늦게 바뀌어도 도구 화면이 튀어나오지 않음
+    b.at(5500).await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+}
+
+#[tokio::test]
+async fn question_opens_tool_screen() {
+    let mut b = Bench::with_ssuk().await;
+    b.ask("AskUserQuestion").await;
+    let d = b.desk();
+    assert_eq!(d.screen, NO_BUTTONS);
+    assert_eq!(d.chat.open_ask(), None);
+    b.status("blocked").await;
+    b.status("working").await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+}
+
+#[tokio::test]
+async fn silence_opens_first_start_screen() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.c.on_core(CoreEvent::Started(terminal("dot-ssuk", None)))
+        .await;
+    b.at(9000).await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+    b.at(10_100).await;
+    assert_eq!(
+        b.desk().screen,
+        ScreenWish::Open {
+            why: Why::FirstStart
+        }
+    );
+    b.status("idle").await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+}
+
+#[tokio::test]
+async fn picker_command_opens_and_text_command_closes() {
+    let mut b = Bench::with_ssuk().await;
+    // 고르는 화면은 일을 시작하지 않지만 보내기에 실패한 것이 아님
+    *b.core.send_fails.lock().unwrap() = true;
+    b.say("/model").await;
+    assert_eq!(b.desk().screen, COMMAND);
+    assert!(b.unsent().is_empty());
+    b.at(60_000).await;
+    assert_eq!(b.desk().screen, COMMAND);
+    b.c.order(Order::CloseScreen(id("ssuk"))).await.unwrap();
+    b.say("/compact").await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+    b.say("/review").await;
+    assert_eq!(b.desk().screen, COMMAND);
+    b.hook("UserPromptSubmit", json!({"prompt": "/review"}))
+        .await;
+    assert_eq!(b.desk().screen, ScreenWish::Closed);
+}
+
+#[tokio::test]
+async fn screen_opened_by_person_stays() {
+    let mut b = Bench::with_ssuk().await;
+    b.c.order(Order::OpenScreen(id("ssuk"))).await.unwrap();
+    b.say("/review").await;
+    b.hook("UserPromptSubmit", json!({"prompt": "/review"}))
+        .await;
+    b.status("blocked").await;
+    b.at(5000).await;
+    b.status("working").await;
+    assert_eq!(b.desk().screen, ScreenWish::Open { why: Why::Asked });
+}
+
+#[tokio::test]
+async fn failed_send_keeps_text() {
+    let mut b = Bench::with_ssuk().await;
+    *b.core.send_fails.lock().unwrap() = true;
+    b.say("테스트를 고쳐 줘").await;
+    assert_eq!(b.unsent(), ["테스트를 고쳐 줘"]);
+    assert!(b.desk().pending.is_empty());
+    b.at(60_000).await;
+    assert_eq!(b.core.sent.lock().unwrap().len(), 1);
+    b.say("다시").await;
+    let unsent = b.desk().unsent;
+    assert_eq!(b.unsent(), ["테스트를 고쳐 줘", "다시"]);
+    assert!(unsent[0].number < unsent[1].number);
+}
+
+#[tokio::test]
+async fn text_the_tool_never_took_is_kept_when_it_ends() {
+    let mut b = Bench::with_ssuk().await;
+    b.say("하나").await;
+    b.say("둘").await;
+    b.hook("UserPromptSubmit", json!({"prompt": "하나"})).await;
+    // 셋은 보내는 중, 넷은 차례를 기다리는 중에 끝남
+    for text in ["셋", "넷"] {
+        let (to, text) = (id("ssuk"), text.into());
+        b.c.order(Order::Say { to, text }).await.unwrap();
+    }
+    b.c.on_core(CoreEvent::Finished {
+        address: "t1".into(),
+    })
+    .await;
+    b.settle().await;
+    b.settle().await;
+    assert_eq!(b.unsent(), ["둘", "셋", "넷"]);
+}
+
+#[tokio::test]
+async fn sent_text_is_pending_until_the_tool_takes_it() {
+    let mut b = Bench::with_ssuk().await;
+    b.say("하나").await;
+    b.say("둘").await;
+    assert_eq!(*b.core.sent.lock().unwrap(), ["하나", "둘"]);
+    assert_eq!(b.desk().pending, ["하나", "둘"]);
+    b.hook("UserPromptSubmit", json!({"prompt": "하나"})).await;
+    assert_eq!(b.desk().pending, ["둘"]);
+}
+
+#[tokio::test]
+async fn text_to_absent_employee_is_kept() {
+    let mut b = Bench::new().await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    b.say("안녕").await;
+    assert_eq!(b.unsent(), ["안녕"]);
+    assert!(b.core.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn late_answer_is_ignored() {
+    let mut b = Bench::with_ssuk().await;
+    let (ask, mut answer) = b.ask("Bash").await;
+    b.c.on_hook(Incoming::AskGone {
+        employee: id("ssuk"),
+        id: ask,
+    })
+    .await;
+    b.answer(ask, Answer::Allow).await;
+    assert!(answer.try_recv().is_err());
+    assert!(matches!(
+        b.desk().chat.items.last(),
+        Some(Item::Asked {
+            answer: Some(Answered::Elsewhere),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn moved_port_marks_live_employee() {
+    let b = Bench::with_ssuk().await;
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let mut b = b.restart(Some(port)).await;
+    let snapshot = CoreEvent::Snapshot(vec![terminal("dot-ssuk", Some("idle"))]);
+    b.c.on_core(snapshot).await;
+    assert!(b.desk().needs_restart);
+    let store = Store::open(b.dir.path().join("floor")).unwrap();
+    assert_ne!(store.load().unwrap().hook_port, Some(port));
+    // 새로 출근하면 새 포트를 씀
+    b.c.on_core(CoreEvent::Finished {
+        address: "t1".into(),
+    })
+    .await;
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    assert!(!b.desk().needs_restart);
+}
+
+#[tokio::test]
+async fn clear_updates_session() {
+    let mut b = Bench::with_ssuk().await;
+    let new = Uuid::new_v4();
+    let more = json!({"session_id": new, "prompt": "새로"});
+    b.hook("UserPromptSubmit", more).await;
+    assert_eq!(b.saved().session, new);
+    assert!(b.saved().has_talked);
+}
+
+#[tokio::test]
+async fn edit_company_is_saved_and_used() {
+    let mut b = Bench::new().await;
+    b.c.on_core(CoreEvent::Snapshot(vec![])).await;
+    b.c.order(hire("ssuk")).await.unwrap();
+    b.c.order(Order::EditCompany {
+        name: "참나무".into(),
+        notes: "테스트를 먼저 쓸 것".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(b.c.view().name, "참나무");
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    let argv = b.argv();
+    let role = std::fs::read_to_string(Path::new(&argv[4])).unwrap();
+    assert!(role.contains("테스트를 먼저 쓸 것"));
+}

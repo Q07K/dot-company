@@ -1,0 +1,972 @@
+//! 한 층, 곧 회사 하나의 규칙. 다른 층이 있다는 것을 모름.
+//!
+//! 터미널에 시키는 일은 뒤에서 돌리고 결과를 `tick`에서 받음. 느린 터미널 하나가 다른 것을 막지 않게 함.
+
+use crate::{
+    chat::{Answered, Chat, Entry, Item},
+    claude::{Change, Hook, launch_argv, write_hook_files},
+    employee::{Employee, EmployeeId},
+    herdr::{Attached, CoreEvent, Herdr, HerdrError, Run, Sent, Status, Terminal},
+    hooks::{Answer, AskId, HookServer, Incoming, Tokens},
+    store::{CompanyFile, Store, StoreError},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::{
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    oneshot,
+};
+use uuid::Uuid;
+
+/// 출근하고 이만큼 상태 보고가 없으면 폴더를 믿는지 묻는 중일 수 있음.
+const SILENCE: Duration = Duration::from_secs(10);
+/// 결재를 기다린다는데 이만큼 결재 요청이 안 오면 도구 화면에서 답해야 함.
+const NO_CARD: Duration = Duration::from_secs(1);
+const COLS: u16 = 120;
+const ROWS: u16 = 40;
+const AWAY_NOTICE: &str = "앱이 꺼진 동안의 대화는 여기에 없어요";
+const ENDED: &str = "직원이 말을 받기 전에 퇴근했어요";
+const FRESH_NOTICE: &str = "새 대화로 시작했어요";
+
+// ---------------------------------------------------------------- 화면과 주고받는 것
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    EditCompany {
+        name: String,
+        notes: String,
+    },
+    Hire {
+        id: EmployeeId,
+        name: String,
+        role: String,
+    },
+    ClockIn(EmployeeId),
+    ClockOut(EmployeeId),
+    /// 지난 대화를 잇지 않고 출근시킴.
+    StartFresh(EmployeeId),
+    Say {
+        to: EmployeeId,
+        text: String,
+    },
+    Answer {
+        to: EmployeeId,
+        ask: AskId,
+        answer: Answer,
+    },
+    OpenScreen(EmployeeId),
+    CloseScreen(EmployeeId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Presence {
+    Out,
+    Starting,
+    Idle,
+    Working {
+        doing: Option<String>,
+    },
+    /// 결재나 답을 기다림.
+    Waiting,
+    Done,
+    Trouble,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenWish {
+    Closed,
+    Open { why: Why },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// 사람이 엶. 사람이 닫을 때까지 둠.
+    Asked,
+    Command,
+    FirstStart,
+    NoButtons,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+    /// 회사 안에서 겹치지 않음. 화면이 같은 글을 두 번 되돌리지 않게 함.
+    pub number: u64,
+    pub text: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Desk {
+    pub employee: Employee,
+    pub presence: Presence,
+    pub chat: Arc<Chat>,
+    /// 보냈지만 도구가 아직 받지 않은 말.
+    pub pending: Vec<String>,
+    pub screen: ScreenWish,
+    /// 가지 못한 말. 오래된 것부터.
+    pub unsent: Vec<Unsent>,
+    pub needs_restart: bool,
+    /// 출근하지 못한 까닭.
+    pub failed: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreState {
+    Connecting,
+    Ready,
+    Missing,
+}
+
+#[derive(Debug, Clone)]
+pub struct View {
+    pub name: String,
+    pub folder: PathBuf,
+    pub notes: String,
+    pub desks: Vec<Desk>,
+    /// 나를 기다리는 직원 수: Waiting, Done, Trouble.
+    pub waiting: usize,
+    pub core: CoreState,
+    pub save_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    #[error("폴더를 찾을 수 없어요")]
+    FolderMissing,
+    #[error("다른 회사가 쓰는 폴더예요")]
+    FolderInUse,
+    #[error("이미 있는 아이디예요")]
+    IdTaken,
+    #[error("일하고 있는 직원이 있어요")]
+    SomeoneIsWorking,
+    #[error("herdr-core와 이어지지 않았어요")]
+    CoreMissing,
+}
+
+// ---------------------------------------------------------------- core
+
+/// herdr-core에 시키는 일. 시험에서 바꿔 끼움.
+#[async_trait::async_trait]
+pub trait Core: Send + Sync {
+    async fn run(&self, run: Run) -> Result<String, HerdrError>;
+    async fn send(&self, name: &str, text: &str) -> Result<Sent, HerdrError>;
+    async fn read(&self, name: &str) -> Result<String, HerdrError>;
+    async fn kill(&self, name: &str) -> Result<(), HerdrError>;
+    async fn remove(&self, name: &str) -> Result<(), HerdrError>;
+    async fn attach(&self, name: &str, cols: u16, rows: u16) -> Result<Attached, HerdrError>;
+}
+
+#[async_trait::async_trait]
+impl Core for Herdr {
+    async fn run(&self, run: Run) -> Result<String, HerdrError> {
+        Herdr::run(self, run).await
+    }
+    async fn send(&self, name: &str, text: &str) -> Result<Sent, HerdrError> {
+        Herdr::send(self, name, text).await
+    }
+    async fn read(&self, name: &str) -> Result<String, HerdrError> {
+        Herdr::read(self, name).await
+    }
+    async fn kill(&self, name: &str) -> Result<(), HerdrError> {
+        Herdr::kill(self, name).await
+    }
+    async fn remove(&self, name: &str) -> Result<(), HerdrError> {
+        Herdr::remove(self, name).await
+    }
+    async fn attach(&self, name: &str, cols: u16, rows: u16) -> Result<Attached, HerdrError> {
+        Herdr::attach(self, name, cols, rows).await
+    }
+}
+
+/// 뒤에서 돌린 일의 결과.
+enum Signal {
+    NotStarted {
+        who: EmployeeId,
+        why: String,
+    },
+    /// `failed`가 있으면 가지 않은 것임.
+    Sent {
+        who: EmployeeId,
+        text: String,
+        failed: Option<String>,
+    },
+    NotKilled {
+        who: EmployeeId,
+        why: String,
+    },
+}
+
+// ---------------------------------------------------------------- 자리
+
+/// 살아 있는 터미널.
+struct Live {
+    /// 아직 이벤트가 오지 않았으면 None.
+    address: Option<String>,
+    since: Instant,
+    /// 상태를 한 번이라도 말했는지.
+    reported: bool,
+    status: Option<Status>,
+    /// 기다리기 시작한 때. 도구 화면을 연 뒤에는 None.
+    blocked: Option<Instant>,
+    /// 처음 여는 화면을 이미 열어 봤는지.
+    looked: bool,
+    leaving: bool,
+}
+
+impl Live {
+    fn new(address: Option<String>, now: Instant) -> Self {
+        Self {
+            address,
+            since: now,
+            reported: false,
+            status: None,
+            blocked: None,
+            looked: false,
+            leaving: false,
+        }
+    }
+
+    fn is_blocked(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.state == "blocked")
+    }
+}
+
+struct Seat {
+    /// 화면에 준 것과 나눠 가짐. 바뀔 때만 복사됨.
+    chat: Arc<Chat>,
+    live: Option<Live>,
+    screen: ScreenWish,
+    pending: Vec<String>,
+    unsent: Vec<Unsent>,
+    needs_restart: bool,
+    failed: Option<String>,
+    replies: HashMap<AskId, oneshot::Sender<Answer>>,
+    /// 차례를 기다리는 말. 한 직원에게는 하나씩 보냄.
+    outbox: VecDeque<String>,
+    sending: Option<String>,
+}
+
+impl Seat {
+    fn new(chat: Chat) -> Self {
+        Self {
+            chat: Arc::new(chat),
+            live: None,
+            screen: ScreenWish::Closed,
+            pending: vec![],
+            unsent: vec![],
+            needs_restart: false,
+            failed: None,
+            replies: HashMap::new(),
+            outbox: VecDeque::new(),
+            sending: None,
+        }
+    }
+
+    /// 사람이 연 화면은 건드리지 않음.
+    fn open(&mut self, why: Why) {
+        if self.screen != (ScreenWish::Open { why: Why::Asked }) {
+            self.screen = ScreenWish::Open { why };
+        }
+    }
+
+    fn close(&mut self, why: Why) {
+        if self.screen == (ScreenWish::Open { why }) {
+            self.screen = ScreenWish::Closed;
+        }
+    }
+
+    /// 도구가 끝내 받지 않은 말을 돌려줌. 보내는 중이거나 차례를 기다리는 말은 보내기가 실패하며 따로 돌아옴.
+    fn end(&mut self) -> Vec<String> {
+        self.live = None;
+        self.screen = ScreenWish::Closed;
+        self.needs_restart = false;
+        let queued = self.sending.iter().chain(&self.outbox);
+        let queued = queued.filter(|t| !is_command(t)).count();
+        let taken = self.pending.len().saturating_sub(queued);
+        self.pending.drain(..taken).collect()
+    }
+
+    fn presence(&self, core: CoreState) -> Presence {
+        if self.failed.is_some() {
+            return Presence::Trouble;
+        }
+        let Some(live) = &self.live else {
+            return Presence::Out;
+        };
+        if core != CoreState::Ready {
+            return Presence::Unknown;
+        }
+        if !self.replies.is_empty() {
+            return Presence::Waiting;
+        }
+        let Some(status) = &live.status else {
+            return if live.reported {
+                Presence::Unknown
+            } else {
+                Presence::Starting
+            };
+        };
+        match status.state.as_str() {
+            "idle" => Presence::Idle,
+            "working" => Presence::Working {
+                doing: self.doing(),
+            },
+            "blocked" => Presence::Waiting,
+            "done" => Presence::Done,
+            "error" => Presence::Trouble,
+            _ => Presence::Unknown,
+        }
+    }
+
+    fn doing(&self) -> Option<String> {
+        let Some(Item::Did { steps }) = self.chat.items.last() else {
+            return None;
+        };
+        let step = steps.iter().rev().find(|s| !s.done)?;
+        Some(format!("{} {}", step.tool, step.target).trim().into())
+    }
+
+    fn set_status(&mut self, status: Option<Status>, now: Instant) {
+        let Some(live) = &mut self.live else { return };
+        let was_blocked = live.is_blocked();
+        live.reported |= status.is_some();
+        live.status = status;
+        let blocked = live.is_blocked();
+        if live.reported {
+            self.close(Why::FirstStart);
+        }
+        if was_blocked && !blocked {
+            self.close(Why::NoButtons);
+        }
+        if let Some(live) = &mut self.live
+            && blocked != was_blocked
+        {
+            live.blocked = blocked.then_some(now);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 회사
+
+pub struct Company {
+    core: Arc<dyn Core>,
+    state: CoreState,
+    store: Store,
+    file: CompanyFile,
+    hooks: HookServer,
+    tokens: Tokens,
+    seats: HashMap<EmployeeId, Seat>,
+    /// 앱을 켜고 첫 목록을 받았는지.
+    met: bool,
+    now: Instant,
+    unsent_count: u64,
+    save_error: Option<String>,
+    tx: UnboundedSender<Signal>,
+    rx: UnboundedReceiver<Signal>,
+}
+
+impl Company {
+    /// `hooks`는 저장된 `hook_port`로 먼저 연 서버임.
+    pub fn new(
+        core: Arc<dyn Core>,
+        store: Store,
+        hooks: HookServer,
+        tokens: Tokens,
+    ) -> Result<Company, StoreError> {
+        let file = store.load()?;
+        let (tx, rx) = unbounded_channel();
+        let mut c = Company {
+            core,
+            state: CoreState::Connecting,
+            store,
+            file,
+            hooks,
+            tokens,
+            seats: HashMap::new(),
+            met: false,
+            now: Instant::now(),
+            unsent_count: 0,
+            save_error: None,
+            tx,
+            rx,
+        };
+        if c.file.hook_port != Some(c.hooks.port) {
+            c.file.hook_port = Some(c.hooks.port);
+            c.store.save(&c.file)?;
+        }
+        for e in c.file.employees.clone() {
+            let mut chat = Chat::default();
+            c.store.entries(&e.id)?.iter().for_each(|x| chat.apply(x));
+            c.seats.insert(e.id.clone(), Seat::new(chat));
+            c.keep_token(&e);
+            // 답을 돌려줄 연결이 앱과 함께 끊겼음
+            while let Some(ask) = c.seats[&e.id].chat.open_ask() {
+                c.record(&e.id, answered(ask, Answered::Elsewhere));
+            }
+        }
+        Ok(c)
+    }
+
+    pub async fn order(&mut self, o: Order) -> Result<(), Refused> {
+        match o {
+            Order::EditCompany { name, notes } => {
+                self.file.name = name;
+                self.file.notes = notes;
+                self.save();
+            }
+            Order::Hire { id, name, role } => {
+                if self.seats.contains_key(&id) {
+                    return Err(Refused::IdTaken);
+                }
+                let e = Employee::new(id.clone(), name, role);
+                self.keep_token(&e);
+                self.file.employees.push(e);
+                self.seats.insert(id, Seat::new(Chat::default()));
+                self.save();
+            }
+            Order::ClockIn(id) => self.clock_in(&id)?,
+            Order::StartFresh(id) => {
+                self.can_clock_in()?;
+                if self.seats.get(&id).is_none_or(|s| s.live.is_some()) {
+                    return Ok(());
+                }
+                self.change(&id, |e| {
+                    e.session = Uuid::new_v4();
+                    e.has_talked = false;
+                });
+                let text = FRESH_NOTICE.into();
+                self.record(&id, Entry::Notice { text });
+                self.clock_in(&id)?;
+            }
+            Order::ClockOut(id) => self.clock_out(&id),
+            Order::Say { to, text } => self.say(&to, text),
+            Order::Answer { to, ask, answer } => self.answer(&to, ask, answer),
+            Order::OpenScreen(id) => {
+                if let Some(s) = self.seats.get_mut(&id).filter(|s| s.live.is_some()) {
+                    s.screen = ScreenWish::Open { why: Why::Asked };
+                }
+            }
+            Order::CloseScreen(id) => {
+                if let Some(s) = self.seats.get_mut(&id) {
+                    s.screen = ScreenWish::Closed;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------ 출근과 퇴근
+
+    fn can_clock_in(&self) -> Result<(), Refused> {
+        if self.state != CoreState::Ready {
+            return Err(Refused::CoreMissing);
+        }
+        if !self.file.folder.is_dir() {
+            return Err(Refused::FolderMissing);
+        }
+        Ok(())
+    }
+
+    fn clock_in(&mut self, id: &EmployeeId) -> Result<(), Refused> {
+        self.can_clock_in()?;
+        let Some(e) = self.file.employees.iter().find(|e| e.id == *id) else {
+            return Ok(());
+        };
+        let Some(seat) = self.seats.get_mut(id).filter(|s| s.live.is_none()) else {
+            return Ok(());
+        };
+        seat.failed = None;
+        let dir = self.store.hook_dir(id);
+        let files = match write_hook_files(&dir, &self.file.notes, e, self.hooks.port) {
+            Ok(f) => f,
+            Err(e) => {
+                seat.failed = Some(e.to_string());
+                return Ok(());
+            }
+        };
+        seat.live = Some(Live::new(None, self.now));
+        let run = Run {
+            argv: launch_argv(e, &files),
+            name: id.terminal_name(),
+            cwd: self.file.folder.clone(),
+            labels: [("dot".to_string(), id.to_string())].into(),
+            cols: COLS,
+            rows: ROWS,
+        };
+        let (core, tx, who) = (self.core.clone(), self.tx.clone(), id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = core.run(run).await {
+                let why = e.to_string();
+                let _ = tx.send(Signal::NotStarted { who, why });
+            }
+        });
+        Ok(())
+    }
+
+    fn clock_out(&mut self, id: &EmployeeId) {
+        let Some(seat) = self.seats.get_mut(id) else {
+            return;
+        };
+        let Some(live) = &mut seat.live else {
+            // 출근하지 못한 까닭을 치움
+            seat.failed = None;
+            return;
+        };
+        live.leaving = true;
+        let (core, tx, who) = (self.core.clone(), self.tx.clone(), id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = core.kill(&who.terminal_name()).await {
+                let why = e.to_string();
+                let _ = tx.send(Signal::NotKilled { who, why });
+            }
+        });
+    }
+
+    /// 모두 퇴근시키고 끝날 때까지 기다림.
+    pub async fn close(&mut self) {
+        for (id, seat) in &mut self.seats {
+            if let Some(live) = &mut seat.live {
+                live.leaving = true;
+                // 이미 끝났으면 오류가 오지만 바라던 상태임
+                let _ = self.core.kill(&id.terminal_name()).await;
+            }
+        }
+    }
+
+    /// 지금 닫으면 하던 일이나 답을 잃는 직원이 있는지.
+    pub fn is_busy(&self) -> bool {
+        self.seats.values().any(|s| {
+            matches!(
+                s.presence(self.state),
+                Presence::Starting | Presence::Working { .. } | Presence::Waiting
+            ) || s.sending.is_some()
+        })
+    }
+
+    // ------------------------------------------------ 말과 답
+
+    fn say(&mut self, id: &EmployeeId, text: String) {
+        let Some(seat) = self.seats.get_mut(id) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        if seat.live.is_none() {
+            return self.not_sent(id, text, "아직 출근하지 않았어요".into());
+        }
+        if is_command(&text) {
+            let first = text.split_whitespace().next();
+            if !matches!(first, Some("/compact" | "/clear")) {
+                seat.open(Why::Command);
+            }
+            self.record(id, Entry::Command { text: text.clone() });
+        } else {
+            seat.pending.push(text.clone());
+        }
+        if let Some(seat) = self.seats.get_mut(id) {
+            seat.outbox.push_back(text);
+        }
+        self.send_next(id);
+    }
+
+    fn send_next(&mut self, id: &EmployeeId) {
+        let Some(seat) = self.seats.get_mut(id).filter(|s| s.sending.is_none()) else {
+            return;
+        };
+        let Some(text) = seat.outbox.pop_front() else {
+            return;
+        };
+        seat.sending = Some(text.clone());
+        let (core, tx, who) = (self.core.clone(), self.tx.clone(), id.clone());
+        tokio::spawn(async move {
+            let failed = match core.send(&who.terminal_name(), &text).await {
+                // 고르는 화면이 열리는 명령은 일을 시작하지 않음
+                Ok(s) if s.started || is_command(&text) => None,
+                Ok(_) => Some("직원이 말을 받지 않았어요. 도구 화면을 확인해 주세요".into()),
+                Err(e) => Some(e.to_string()),
+            };
+            let _ = tx.send(Signal::Sent { who, text, failed });
+        });
+    }
+
+    fn not_sent(&mut self, id: &EmployeeId, text: String, why: String) {
+        self.unsent_count += 1;
+        let number = self.unsent_count;
+        let Some(seat) = self.seats.get_mut(id) else {
+            return;
+        };
+        if let Some(at) = seat.pending.iter().position(|p| *p == text) {
+            seat.pending.remove(at);
+        }
+        seat.unsent.push(Unsent { number, text, why });
+    }
+
+    fn give_back(&mut self, id: &EmployeeId, left: Vec<String>) {
+        for text in left {
+            self.not_sent(id, text, ENDED.into());
+        }
+    }
+
+    fn answer(&mut self, id: &EmployeeId, ask: AskId, answer: Answer) {
+        let now = self.now;
+        let Some(seat) = self.seats.get_mut(id) else {
+            return;
+        };
+        let Some(reply) = seat.replies.remove(&ask) else {
+            return;
+        };
+        if let Some(live) = &mut seat.live
+            && live.is_blocked()
+        {
+            live.blocked = Some(now);
+        }
+        let how = match &answer {
+            Answer::Allow => Answered::Allowed,
+            Answer::Deny { message } => Answered::Denied {
+                message: message.clone(),
+            },
+        };
+        let how = match reply.send(answer) {
+            Ok(()) => how,
+            Err(_) => Answered::Elsewhere,
+        };
+        self.record(id, answered(ask, how));
+    }
+
+    // ------------------------------------------------ 이벤트
+
+    pub async fn on_core(&mut self, e: CoreEvent) {
+        match e {
+            CoreEvent::Lost => self.state = CoreState::Missing,
+            CoreEvent::Snapshot(list) => {
+                self.state = CoreState::Ready;
+                let ids: Vec<_> = self.seats.keys().cloned().collect();
+                for id in ids {
+                    let name = id.terminal_name();
+                    let found = list
+                        .iter()
+                        .find(|t| t.live && t.name.as_deref() == Some(&name));
+                    match found {
+                        Some(t) => self.seated(&id, t),
+                        // 주소가 없으면 막 출근하는 중임
+                        None => {
+                            if let Some(s) = self.seats.get_mut(&id)
+                                && s.live.as_ref().is_some_and(|l| l.address.is_some())
+                            {
+                                let left = s.end();
+                                self.give_back(&id, left);
+                            }
+                        }
+                    }
+                }
+                self.met = true;
+            }
+            CoreEvent::Started(t) => {
+                let id = self
+                    .seats
+                    .keys()
+                    .find(|id| t.name.as_deref() == Some(&id.terminal_name()));
+                if let Some(id) = id.cloned() {
+                    self.seated(&id, &t);
+                }
+            }
+            CoreEvent::Status { address, status } => {
+                let now = self.now;
+                if let Some((_, s)) = self.at(&address) {
+                    s.set_status(status, now);
+                }
+            }
+            CoreEvent::Finished { address } | CoreEvent::Removed { address } => {
+                self.finished(&address);
+            }
+        }
+    }
+
+    fn at(&mut self, address: &str) -> Option<(&EmployeeId, &mut Seat)> {
+        self.seats.iter_mut().find(|(_, s)| {
+            s.live
+                .as_ref()
+                .is_some_and(|l| l.address.as_deref() == Some(address))
+        })
+    }
+
+    fn seated(&mut self, id: &EmployeeId, t: &Terminal) {
+        let (now, moved, first) = (self.now, self.hooks.moved, !self.met);
+        let Some(seat) = self.seats.get_mut(id) else {
+            return;
+        };
+        let reconnected = seat.live.is_none() && first;
+        let live = seat.live.get_or_insert_with(|| Live::new(None, now));
+        live.address = Some(t.address.clone());
+        seat.failed = None;
+        seat.set_status(t.status.clone(), now);
+        if !reconnected {
+            return;
+        }
+        seat.needs_restart = moved;
+        let noticed =
+            matches!(seat.chat.items.last(), Some(Item::Notice { text }) if text == AWAY_NOTICE);
+        if !noticed {
+            let text = AWAY_NOTICE.into();
+            self.record(id, Entry::Notice { text });
+        }
+    }
+
+    fn finished(&mut self, address: &str) {
+        let (core, tx) = (self.core.clone(), self.tx.clone());
+        let Some((who, seat)) = self.at(address) else {
+            return;
+        };
+        let failed = seat
+            .live
+            .as_ref()
+            .is_some_and(|l| !l.reported && !l.leaving);
+        let (who, address) = (who.clone(), address.to_string());
+        let left = seat.end();
+        if failed {
+            seat.failed = Some("바로 끝났어요".into());
+        }
+        self.give_back(&who, left);
+        // 마지막 화면을 읽은 뒤 끝난 기록을 치움
+        tokio::spawn(async move {
+            if failed && let Ok(text) = core.read(&address).await {
+                let why = text.trim().to_string();
+                if !why.is_empty() {
+                    let _ = tx.send(Signal::NotStarted { who, why });
+                }
+            }
+            let _ = core.remove(&address).await;
+        });
+    }
+
+    pub async fn on_hook(&mut self, i: Incoming) {
+        match i {
+            Incoming::Hook { employee, call } => {
+                self.follow_session(&employee, call.session);
+                if matches!(call.hook, Hook::Prompt { .. }) {
+                    self.change(&employee, |e| e.has_talked = true);
+                }
+                let Some(seat) = self.seats.get_mut(&employee) else {
+                    return;
+                };
+                match &call.hook {
+                    Hook::Prompt { text } => {
+                        seat.close(Why::Command);
+                        seat.pending.retain(|p| !text.contains(p.trim()));
+                    }
+                    Hook::Said { .. } => seat.close(Why::Command),
+                    Hook::Other => return,
+                    _ => {}
+                }
+                self.record(&employee, Entry::Hook(call.hook));
+            }
+            Incoming::Ask {
+                employee,
+                session,
+                id,
+                ask,
+                reply,
+            } => {
+                self.follow_session(&employee, session);
+                let Some(seat) = self.seats.get_mut(&employee) else {
+                    return;
+                };
+                if ask.change == Change::NeedsToolScreen {
+                    seat.open(Why::NoButtons);
+                    return;
+                }
+                seat.replies.insert(id, reply);
+                self.record(&employee, Entry::Asked { id, ask });
+            }
+            Incoming::AskGone { employee, id } => {
+                let seat = self.seats.get_mut(&employee);
+                if seat.is_some_and(|s| s.replies.remove(&id).is_some()) {
+                    self.record(&employee, answered(id, Answered::Elsewhere));
+                }
+            }
+        }
+    }
+
+    /// `/clear`를 하면 도구가 대화 번호를 바꿈.
+    fn follow_session(&mut self, id: &EmployeeId, session: Uuid) {
+        self.change(id, |e| {
+            if e.session != session {
+                e.session = session;
+                e.has_talked = false;
+            }
+        });
+    }
+
+    pub async fn tick(&mut self, now: Instant) {
+        self.now = now;
+        while let Ok(s) = self.rx.try_recv() {
+            self.signal(s);
+        }
+        for seat in self.seats.values_mut() {
+            let asking = !seat.replies.is_empty();
+            let Some(live) = &mut seat.live else { continue };
+            if !live.reported && !live.looked && now >= live.since + SILENCE {
+                live.looked = true;
+                if live.address.is_some() && seat.screen == ScreenWish::Closed {
+                    seat.screen = ScreenWish::Open {
+                        why: Why::FirstStart,
+                    };
+                }
+            } else if !asking && live.blocked.is_some_and(|b| now >= b + NO_CARD) {
+                live.blocked = None;
+                seat.open(Why::NoButtons);
+            }
+        }
+    }
+
+    fn signal(&mut self, s: Signal) {
+        match s {
+            Signal::NotStarted { who, why } => {
+                if let Some(seat) = self.seats.get_mut(&who)
+                    && seat.live.as_ref().is_none_or(|l| l.address.is_none())
+                {
+                    let left = seat.end();
+                    seat.failed = Some(why);
+                    self.give_back(&who, left);
+                }
+            }
+            Signal::Sent { who, text, failed } => {
+                let Some(seat) = self.seats.get_mut(&who) else {
+                    return;
+                };
+                seat.sending = None;
+                let gone = seat.live.is_none() && !is_command(&text);
+                if let Some(why) = failed.or(gone.then(|| ENDED.into())) {
+                    self.not_sent(&who, text, why);
+                }
+                self.send_next(&who);
+            }
+            Signal::NotKilled { who, why } => {
+                let Some(seat) = self.seats.get_mut(&who) else {
+                    return;
+                };
+                if let Some(live) = &mut seat.live {
+                    live.leaving = false;
+                    let text = format!("퇴근시키지 못했어요: {why}");
+                    self.record(&who, Entry::Notice { text });
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------ 저장
+
+    fn keep_token(&self, e: &Employee) {
+        let mut t = self.tokens.write().unwrap_or_else(|e| e.into_inner());
+        t.insert(e.id.clone(), e.hook_token.clone());
+    }
+
+    fn change(&mut self, id: &EmployeeId, f: impl FnOnce(&mut Employee)) {
+        let Some(e) = self.file.employees.iter_mut().find(|e| e.id == *id) else {
+            return;
+        };
+        let before = e.clone();
+        f(e);
+        if *e != before {
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        let done = self.store.save(&self.file);
+        self.saved(done);
+    }
+
+    fn record(&mut self, id: &EmployeeId, e: Entry) {
+        if let Some(seat) = self.seats.get_mut(id) {
+            Arc::make_mut(&mut seat.chat).apply(&e);
+            let done = self.store.append(id, &e);
+            self.saved(done);
+        }
+    }
+
+    fn saved(&mut self, done: io::Result<()>) {
+        self.save_error = done.err().map(|e| e.to_string());
+    }
+
+    // ------------------------------------------------ 보기
+
+    pub fn view(&self) -> View {
+        let desks: Vec<Desk> = self
+            .file
+            .employees
+            .iter()
+            .filter_map(|e| {
+                let s = self.seats.get(&e.id)?;
+                Some(Desk {
+                    employee: e.clone(),
+                    presence: s.presence(self.state),
+                    chat: s.chat.clone(),
+                    pending: s.pending.clone(),
+                    screen: s.screen,
+                    unsent: s.unsent.clone(),
+                    needs_restart: s.needs_restart,
+                    failed: s.failed.clone(),
+                })
+            })
+            .collect();
+        View {
+            name: self.file.name.clone(),
+            folder: self.file.folder.clone(),
+            notes: self.file.notes.clone(),
+            waiting: desks.iter().filter(|d| is_waiting(&d.presence)).count(),
+            desks,
+            core: self.state,
+            save_error: self.save_error.clone(),
+        }
+    }
+
+    /// 건물 목록에 쓰는 수: (이름, 나를 기다림, 일하는 중, 직원).
+    pub fn counts(&self) -> (String, usize, usize, usize) {
+        let all: Vec<_> = self
+            .seats
+            .values()
+            .map(|s| s.presence(self.state))
+            .collect();
+        let working = |p: &&Presence| matches!(p, Presence::Working { .. });
+        (
+            self.file.name.clone(),
+            all.iter().filter(|p| is_waiting(p)).count(),
+            all.iter().filter(working).count(),
+            all.len(),
+        )
+    }
+
+    /// 도구 화면에 붙음. 기다리는 동안 회사를 붙잡지 않게 따로 돌릴 수 있는 것을 돌려줌.
+    pub fn screen(
+        &self,
+        id: &EmployeeId,
+        cols: u16,
+        rows: u16,
+    ) -> impl Future<Output = Result<Attached, HerdrError>> + Send + 'static {
+        let (core, name) = (self.core.clone(), id.terminal_name());
+        async move { core.attach(&name, cols, rows).await }
+    }
+}
+
+fn is_command(text: &str) -> bool {
+    text.starts_with('/')
+}
+
+fn is_waiting(p: &Presence) -> bool {
+    matches!(p, Presence::Waiting | Presence::Done | Presence::Trouble)
+}
+
+fn answered(id: AskId, answer: Answered) -> Entry {
+    Entry::Answered { id, answer }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

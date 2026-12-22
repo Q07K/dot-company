@@ -2,6 +2,7 @@
 
 pub mod chat;
 pub mod claude;
+pub mod company;
 pub mod employee;
 pub mod herdr;
 pub mod hooks;
