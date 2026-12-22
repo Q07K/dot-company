@@ -759,8 +759,7 @@ impl Company {
         let Some(e) = self.file.employees.iter().find(|e| e.id == *id) else {
             return Ok(());
         };
-        let now = e.profile();
-        let moves = (&now.tool, &now.model) != (&profile.tool, &profile.model);
+        let moves = !e.profile().work().same_talk(&profile.work());
         if moves && self.in_meeting(id) {
             return Err(Refused::InMeeting);
         }
@@ -770,7 +769,7 @@ impl Company {
         Ok(())
     }
 
-    /// 퇴근해 있으면 바꾼 도구와 모델로 넘어감.
+    /// 퇴근해 있으면 바꾼 도구, 모델, 사고 수준으로 넘어감.
     fn move_on(&mut self, id: &EmployeeId) {
         // 앱을 막 켰으면 퇴근한 것처럼 보여도 옛 도구로 일하는 중일 수 있음
         if !self.met || self.seats.get(id).is_none_or(|s| s.live.is_some()) {
@@ -778,7 +777,8 @@ impl Company {
         }
         let mut forgets = false;
         self.change(id, |e| {
-            forgets = e.next.is_some() && e.has_talked;
+            let moves = e.next.as_ref().is_some_and(|w| !w.same_talk(&e.work()));
+            forgets = moves && e.has_talked;
             e.move_on();
         });
         let tool = self.file.employees.iter().find(|e| e.id == *id);

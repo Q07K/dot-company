@@ -1391,6 +1391,37 @@ async fn edited_employee_is_saved_and_told_at_the_next_start() {
     }
 }
 
+/// 같은 도구 안에서 모델과 사고 수준만 바꾸면 하던 대화를 이어 감.
+#[tokio::test]
+async fn new_model_and_effort_wait_for_the_next_start_and_keep_the_talk() {
+    let mut b = Bench::with_ssuk().await;
+    b.hook("UserPromptSubmit", json!({"prompt": "안녕"})).await;
+    let old = b.desk().employee.session;
+    let new = Profile {
+        engine: Some("opus".into()),
+        effort: Some("high".into()),
+        ..profile(ToolId::Claude, None)
+    };
+    b.edit(new.clone()).await.unwrap();
+    // 지금 도는 것은 그대로임
+    let e = b.desk().employee;
+    assert_eq!((e.engine.clone(), e.effort.clone()), (None, None));
+    assert_eq!(e.profile(), new);
+    assert_eq!(b.core.runs.lock().unwrap().len(), 1);
+    b.end().await;
+    let e = b.saved();
+    assert_eq!((e.next.clone(), e.profile()), (None, new));
+    assert!(e.has_talked && e.session == old);
+    let told = |i: &Item| matches!(i, Item::Notice { text } if text == MOVED_NOTICE);
+    assert!(!b.desk().chat.items.iter().any(told));
+    b.c.order(Order::ClockIn(id("ssuk"))).await.unwrap();
+    b.settle().await;
+    let argv = b.argv();
+    let has = |pair: [&str; 2]| argv.windows(2).any(|w| w == pair);
+    assert!(has(["--model", "opus"]) && has(["--effort", "high"]));
+    assert!(has(["--resume", &old.to_string()]));
+}
+
 #[tokio::test]
 async fn new_tool_waits_for_the_next_start_and_a_new_talk() {
     let mut b = Bench::with_ssuk().await;

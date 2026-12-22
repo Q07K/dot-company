@@ -103,6 +103,25 @@ fn old_employees_keep_their_faces() {
     assert_eq!(looks, [0, 1, 2]);
 }
 
+/// 모델과 사고 수준을 고르기 전의 파일. 바꾸려던 도구가 적힌 직원도 있음.
+#[test]
+fn employees_saved_before_models_could_be_chosen_still_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().into()).unwrap();
+    old_file(dir.path(), &["개발자", "조사원"]);
+    let path = dir.path().join("company.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    v["employees"][1]["next"] = serde_json::json!({"tool": "Codex", "model": null});
+    fs::write(&path, v.to_string()).unwrap();
+    let all = store.load().unwrap().employees;
+    for e in &all {
+        assert_eq!((&e.engine, &e.effort), (&None, &None));
+    }
+    let next = all[1].next.clone().unwrap();
+    assert_eq!(next.tool, crate::tools::ToolId::Codex);
+    assert_eq!((next.engine, next.effort), (None, None));
+}
+
 #[test]
 fn every_role_has_a_job_even_in_an_old_file() {
     let dir = tempfile::tempdir().unwrap();

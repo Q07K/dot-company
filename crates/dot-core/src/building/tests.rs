@@ -1,4 +1,5 @@
 use super::*;
+use crate::account::{Limits, Talk, tests::hello};
 use crate::tools::{Fit, Setup, ToolId, ToolOrder};
 use crate::{
     company::{
@@ -51,8 +52,15 @@ impl Sessions for Arc<FakeSessions> {
     }
 }
 
-/// 도구 둘과 모델 서버가 있는 컴퓨터.
-struct FakePc;
+/// 도구 둘과 모델 서버가 있는 컴퓨터. 도구와 말을 나눌 때마다 셈.
+#[derive(Default, Clone)]
+struct FakePc {
+    talks: Arc<Mutex<Vec<String>>>,
+    /// 도구가 답하지 않음.
+    silent: Arc<Mutex<bool>>,
+    /// 도구가 답을 끝내지 않음.
+    slow: Arc<Mutex<bool>>,
+}
 
 #[async_trait::async_trait]
 impl Probe for FakePc {
@@ -70,11 +78,27 @@ impl Probe for FakePc {
     async fn ask(&self, _: &str, _: Option<Value>) -> Result<(u16, String), String> {
         Ok((200, "{}".into()))
     }
+    async fn talk(&self, program: &Path, args: &[&str], talk: &mut dyn Talk) {
+        let line = format!("{} {}", program.display(), args.join(" "));
+        self.talks.lock().unwrap().push(line);
+        let slow = *self.slow.lock().unwrap();
+        if slow {
+            std::future::pending::<()>().await;
+        }
+        if program == Path::new("codex") || *self.silent.lock().unwrap() {
+            return;
+        }
+        talk.open();
+        talk.hear(&hello(json!({"apiProvider": "firstParty"})).to_string());
+        let limits = json!({"limits": [{"kind": "session", "percent": 39}]});
+        talk.hear(&json!({"usage_report": {"rate_limits": limits}}).to_string());
+    }
 }
 
 struct Bench {
     dir: tempfile::TempDir,
     sessions: Arc<FakeSessions>,
+    pc: FakePc,
     b: Building,
 }
 
@@ -85,10 +109,17 @@ impl Bench {
 
     async fn on(dir: tempfile::TempDir) -> Self {
         let sessions = Arc::new(FakeSessions::default());
-        let b = Building::open(dir.path().join("data"), sessions.clone(), FakePc, |_| None)
+        let pc = FakePc::default();
+        let root = dir.path().join("data");
+        let b = Building::open(root, sessions.clone(), pc.clone(), |_| None)
             .await
             .unwrap();
-        let mut b = Self { dir, sessions, b };
+        let mut b = Self {
+            dir,
+            sessions,
+            pc,
+            b,
+        };
         b.run().await;
         b
     }
@@ -411,6 +442,72 @@ async fn tools_are_checked_when_the_building_opens() {
     assert_eq!(login(ToolId::Codex), Some(false));
 }
 
+fn used(t: &ToolsView) -> Option<u32> {
+    let seen = t.accounts[&ToolId::Claude].seen.as_ref();
+    seen.map(|(all, _)| all[0].used)
+}
+
+#[tokio::test]
+async fn limits_and_models_are_read_when_the_building_opens() {
+    let b = Bench::new().await;
+    let t = b.tools();
+    assert!(t.reading.is_empty());
+    assert_eq!(used(&t), Some(39));
+    let claude = &t.accounts[&ToolId::Claude];
+    assert_eq!(claude.models.len(), 2);
+    assert!(claude.asked > 1_700_000_000);
+    // 답하지 않은 것을 0%로 보이지 않음
+    let codex = &t.accounts[&ToolId::Codex];
+    assert!(matches!(codex.limits, Limits::Unknown(_)));
+    assert_eq!(codex.seen, None);
+    let talks = b.pc.talks.lock().unwrap().clone();
+    let claude = talks.iter().find(|t| t.starts_with("claude")).unwrap();
+    // 사용자의 훅과 플러그인을 돌리지 않고 대화도 남기지 않음
+    for part in ["--safe-mode", "--no-session-persistence", "--tools"] {
+        assert!(claude.contains(part), "{claude}");
+    }
+}
+
+#[tokio::test]
+async fn failing_to_ask_again_keeps_the_old_limits() {
+    let mut b = Bench::new().await;
+    *b.pc.silent.lock().unwrap() = true;
+    b.tool(ToolOrder::Limits).await.unwrap();
+    let t = b.tools();
+    assert_eq!(used(&t), Some(39));
+    let claude = &t.accounts[&ToolId::Claude];
+    assert!(matches!(claude.limits, Limits::Unknown(_)));
+    // 다시 로그인했으면 다른 계정일 수 있음
+    let tool = ToolId::Claude;
+    b.tool(ToolOrder::Open { tool, login: true }).await.unwrap();
+    b.tool(ToolOrder::Close).await.unwrap();
+    assert_eq!(used(&b.tools()), None);
+}
+
+#[tokio::test]
+async fn limits_are_not_asked_twice_at_once_or_for_other_settings() {
+    let mut b = Bench::new().await;
+    let count = |b: &Bench| b.pc.talks.lock().unwrap().len();
+    assert_eq!(count(&b), 2);
+    let mut setup = Setup {
+        ask_always: true,
+        ..Setup::default()
+    };
+    let set = |s: &Setup| ToolOrder::Setup(ToolId::Claude, s.clone());
+    b.tool(set(&setup)).await.unwrap();
+    assert_eq!(count(&b), 2);
+    // 프로그램이 바뀌면 다른 계정일 수 있음
+    setup.program = Some("claude2".into());
+    b.tool(set(&setup)).await.unwrap();
+    assert_eq!(count(&b), 3);
+    *b.pc.slow.lock().unwrap() = true;
+    b.tool(ToolOrder::Limits).await.unwrap();
+    b.tool(ToolOrder::Limits).await.unwrap();
+    b.tool(ToolOrder::Check).await.unwrap();
+    assert_eq!(count(&b), 5);
+    assert_eq!(b.tools().reading.len(), 2);
+}
+
 #[tokio::test]
 async fn setup_is_kept_and_reaches_open_floors() {
     let mut b = Bench::new().await;
@@ -534,7 +631,7 @@ async fn unreadable_tools_file_is_not_overwritten() {
     let opened = Building::open(
         dir.path().join("data"),
         Arc::new(FakeSessions::default()),
-        FakePc,
+        FakePc::default(),
         |_| None,
     )
     .await;
@@ -600,7 +697,10 @@ async fn floor_knows_its_theme_while_it_opens() {
     drop(b);
     let sessions = Arc::new(FakeSessions::default());
     *sessions.stuck.lock().unwrap() = true;
-    let b = Building::open(dir.path().join("data"), sessions, FakePc, |_| None).await;
+    let b = Building::open(dir.path().join("data"), sessions, FakePc::default(), |_| {
+        None
+    })
+    .await;
     let v = b.unwrap().view();
     assert!(v.floors[0].opening);
     assert_eq!(v.floors[0].theme, "forest");
