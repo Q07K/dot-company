@@ -33,6 +33,7 @@ related: [shared/design/floors.md, shared/design/employee-chat.md, shared/design
 - 답 받기: Claude Code → 훅 서버 → `Company` → 채팅 → 화면
 - 결재: 훅이 답을 기다림 → 결재 요청 칸 → 사람이 누름 → 훅의 답으로 돌려줌. 답이 없으면 Claude Code가 계속 기다림
 - 상태: Claude Code → herdr-core 이벤트 → 직원 상태
+- 층 열고 닫기: 층마다 뒤에서 차례대로 함. 한 층이 느려도 다른 층은 기다리지 않음
 - 도구 화면: herdr-core의 `terminal.attach` → 화면. 보고 있는 직원만 붙음
 
 ## 저장하는 곳

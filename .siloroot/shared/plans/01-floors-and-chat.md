@@ -80,7 +80,7 @@ pub enum WireError { Io(std::io::Error), UnknownKind(u8), TooLarge(u32) }   // 1
 ```
 머리글은 `channel u32 LE`, `kind u8`, `길이 u32 LE` 순서로 9바이트임.
 
-- [ ] 실패하는 시험을 씀
+- [x] 실패하는 시험을 씀
 ```rust
 #[test] fn encodes_header_little_endian() {
     let f = Frame { channel: 3, kind: Kind::Credit, body: vec![0, 1, 0, 0] };
@@ -90,11 +90,11 @@ pub enum WireError { Io(std::io::Error), UnknownKind(u8), TooLarge(u32) }   // 1
 #[tokio::test] async fn rejects_oversized_length()              // 길이 16 MiB + 1 → Err(TooLarge(_)), 본문을 읽지 않음
 #[tokio::test] async fn rejects_unknown_kind()                  // kind 9 → Err(UnknownKind(9))
 ```
-- [ ] `cargo test -p dot-core wire` 실행. 컴파일 오류로 실패하는지 확인
-- [ ] `wire.rs`를 만듦
-- [ ] 같은 명령이 `4 passed`인지 확인
-- [ ] `ci.yml`: `windows-latest`에서 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] 커밋: `feat: add herdr-core frame codec`
+- [x] `cargo test -p dot-core wire` 실행. 컴파일 오류로 실패하는지 확인
+- [x] `wire.rs`를 만듦
+- [x] 같은 명령이 `4 passed`인지 확인
+- [x] `ci.yml`: `windows-latest`에서 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`
+- [x] 커밋: `feat: add herdr-core frame codec`
 
 ### 작업 2: herdr-core 연결
 
@@ -135,7 +135,7 @@ pub enum HerdrError { Blocked, Rpc { code: i64, message: String }, Lost, Io(std:
 - 이벤트는 다른 연결에서 받음. 이 연결은 프레임이 아니라 한 줄씩임
 - `missed` 알림과 다시 연결한 첫 응답은 모두 `Snapshot`으로 보냄
 
-- [ ] `tokio::io::duplex`로 가짜 core를 만들어 실패하는 시험을 씀
+- [x] `tokio::io::duplex`로 가짜 core를 만들어 실패하는 시험을 씀
 ```rust
 #[test] fn pipe_name_has_session()                   // pipe_for("dot-1a2b3c4d")가 "-dot-1a2b3c4d.sock"으로 끝남
 #[tokio::test] async fn hello_then_frames()          // 첫 줄이 framed:true인 hello이고, 다음 요청은 채널 0의 Data 프레임
@@ -146,9 +146,9 @@ pub enum HerdrError { Blocked, Rpc { code: i64, message: String }, Lost, Io(std:
 #[tokio::test] async fn dropped_connection_fails_waiting_calls() // 기다리던 run이 Err(Lost)로 끝남. 멈춰 있지 않음
 #[test] fn reads_status_from_snapshot()              // {"app":"claude-code","kind":"permission","msg":"approve Update: a.py","state":"blocked"}의 세 칸
 ```
-- [ ] `cargo test -p dot-core herdr` 실패 확인 → 구현 → `8 passed` 확인
-- [ ] 진짜 core로 확인: `examples/ls.rs`가 `Snapshot`의 이름과 상태를 찍음. `cargo run -p dot-core --example ls` 출력이 `hc ls`와 같은지 봄
-- [ ] 커밋: `feat: add herdr-core client`
+- [x] `cargo test -p dot-core herdr` 실패 확인 → 구현 → `8 passed` 확인
+- [x] 진짜 core로 확인: `examples/ls.rs`가 `Snapshot`의 이름과 상태를 찍음. `cargo run -p dot-core --example ls` 출력이 `hc ls`와 같은지 봄
+- [x] 커밋: `feat: add herdr-core client`
 
 ### 작업 3: 직원과 Claude Code 실행
 
@@ -186,7 +186,7 @@ pub fn parse_hook(body: &[u8]) -> Result<HookCall, serde_json::Error>
 - `timeout`: `PermissionRequest`는 86400초, 나머지는 5초
 - `AskUserQuestion`과 `ExitPlanMode`는 허용만으로 답할 수 없어 `NeedsToolScreen`으로 봄
 
-- [ ] 실패하는 시험을 씀. 훅 본문은 기술 시험에서 받은 모양을 `tests/fixtures/*.json`에 둠(경로는 `C:\\work\\calc.py`로 바꿈)
+- [x] 실패하는 시험을 씀. 훅 본문은 기술 시험에서 받은 모양을 `tests/fixtures/*.json`에 둠(경로는 `C:\\work\\calc.py`로 바꿈)
 ```rust
 #[test] fn id_rules()                    // "ssuk" 됨, "쑥"·""·"A"·25자 안 됨. terminal_name == "dot-ssuk"
 #[test] fn first_launch_and_resume()     // 위 두 인자 순서 그대로. "--permission-mode"가 없음
@@ -198,8 +198,8 @@ pub fn parse_hook(body: &[u8]) -> Result<HookCall, serde_json::Error>
 #[test] fn question_needs_tool_screen()  // AskUserQuestion → NeedsToolScreen
 #[test] fn unknown_event_is_other()      // 모르는 hook_event_name → Hook::Other. 오류가 아님
 ```
-- [ ] `cargo test -p dot-core claude employee` 실패 확인 → 구현 → `9 passed` 확인
-- [ ] 커밋: `feat: launch claude code employees with hooks`
+- [x] `cargo test -p dot-core claude employee` 실패 확인 → 구현 → `9 passed` 확인
+- [x] 커밋: `feat: launch claude code employees with hooks`
 
 ### 작업 4: 훅 서버
 
@@ -233,7 +233,7 @@ impl HookServer { pub async fn start(wanted: Option<u16>, tokens: Tokens, tx: Un
 ```
 할 말이 없을 때의 `message`는 `사용자가 거절했어요.`
 
-- [ ] 실패하는 시험을 씀. 진짜 포트에 `reqwest`(시험용)로 요청함
+- [x] 실패하는 시험을 씀. 진짜 포트에 `reqwest`(시험용)로 요청함
 ```rust
 #[tokio::test] async fn wrong_token_is_refused()          // 401, 채널이 비어 있음
 #[tokio::test] async fn normal_hook_answers_at_once()     // 본문 "{}", 1초 안
@@ -245,8 +245,8 @@ impl HookServer { pub async fn start(wanted: Option<u16>, tokens: Tokens, tx: Un
 #[tokio::test] async fn busy_port_moves()                 // 쓰고 있는 포트를 주면 moved == true이고 다른 포트로 열림
 #[tokio::test] async fn listens_on_loopback_only()        // local_addr().ip()가 127.0.0.1
 ```
-- [ ] `cargo test -p dot-core hooks` 실패 확인 → 구현 → `9 passed` 확인
-- [ ] 커밋: `feat: receive claude code hooks`
+- [x] `cargo test -p dot-core hooks` 실패 확인 → 구현 → `9 passed` 확인
+- [x] 커밋: `feat: receive claude code hooks`
 
 ### 작업 5: 채팅 만들기
 
@@ -275,7 +275,7 @@ impl Chat { pub fn apply(&mut self, e: &Entry); pub fn open_ask(&self) -> Option
 - 이어서 온 도구 사용은 `Did` 하나에 모음. 직원이 말하면 새로 시작함
 - `Stopped`가 오면 끝나지 않은 `Said`와 `Step`을 끝난 것으로 바꿈. 이 턴에 `Said`가 없었으면 `last`를 `Said`로 넣음
 
-- [ ] 실패하는 시험을 씀
+- [x] 실패하는 시험을 씀
 ```rust
 #[test] fn streams_one_message()          // delta "안녕\n", "하세요" → Said { text: "안녕\n하세요", done: true } 하나
 #[test] fn groups_tool_steps()            // Read, Glob, 말, Edit → Did(2개), Said, Did(1개)
@@ -285,8 +285,8 @@ impl Chat { pub fn apply(&mut self, e: &Entry); pub fn open_ask(&self) -> Option
 #[test] fn stop_fills_missing_message()   // Said 없이 Stopped { last: Some("끝") } → Said "끝"
 #[test] fn replay_gives_same_chat()       // Entry를 JSON으로 바꿨다가 다시 적용해도 items가 같음
 ```
-- [ ] `cargo test -p dot-core chat` 실패 확인 → 구현 → `7 passed` 확인
-- [ ] 커밋: `feat: build chat from hooks`
+- [x] `cargo test -p dot-core chat` 실패 확인 → 구현 → `7 passed` 확인
+- [x] 커밋: `feat: build chat from hooks`
 
 ### 작업 6: 저장
 
@@ -309,15 +309,15 @@ impl Store {
 ```
 자리: `company.json`, `chats/<id>.jsonl`, `hooks/<id>/`
 
-- [ ] 실패하는 시험을 씀
+- [x] 실패하는 시험을 씀
 ```rust
 #[test] fn company_round_trip()             // 회사 이름 "도토리상점", notes, 직원 이름 "쑥"이 그대로 돌아옴
 #[test] fn missing_files_are_empty()        // load는 기본값, entries는 빈 목록
 #[test] fn half_written_last_line()         // 온전한 2줄과 잘린 1줄 → 2개. 그 뒤 append해도 3번째가 읽힘
 #[test] fn broken_company_file_is_kept()    // 깨진 company.json → Err(StoreError::Broken { path }). 파일을 덮어쓰지 않음
 ```
-- [ ] `cargo test -p dot-core store` 실패 확인 → 구현 → `4 passed` 확인
-- [ ] 커밋: `feat: persist company and chats`
+- [x] `cargo test -p dot-core store` 실패 확인 → 구현 → `4 passed` 확인
+- [x] 커밋: `feat: persist company and chats`
 
 ### 작업 7: 회사(한 층)
 
@@ -372,7 +372,7 @@ impl Company {
 | 훅의 `session`이 저장된 것과 다름(`/clear`) | 직원의 `session`을 바꿔 저장 |
 | `Answer` | 열려 있는 그 `AskId`에만 보냄. 이미 닫혔으면 아무 일도 하지 않음 |
 
-- [ ] 가짜 `Core`로 실패하는 시험을 씀. 시간은 `tick`에 넘겨 조절함
+- [x] 가짜 `Core`로 실패하는 시험을 씀. 시간은 `tick`에 넘겨 조절함
 ```rust
 #[tokio::test] async fn hire_and_clock_in()             // run의 name "dot-ssuk", cwd는 회사 폴더. Prompt 훅 전에는 has_talked == false, 뒤에는 true로 저장됨
 #[tokio::test] async fn same_id_is_refused()            // 두 번째 "ssuk" → Err(IdTaken)
@@ -389,8 +389,8 @@ impl Company {
 #[tokio::test] async fn moved_port_marks_live_employee() // needs_restart == true
 #[tokio::test] async fn clear_updates_session()         // 다른 session의 훅 → 저장된 session이 바뀜
 ```
-- [ ] `cargo test -p dot-core company` 실패 확인 → 구현 → `14 passed` 확인
-- [ ] 커밋: `feat: coordinate employees, chats and approvals`
+- [x] `cargo test -p dot-core company` 실패 확인 → 구현 → `14 passed` 확인
+- [x] 커밋: `feat: coordinate employees, chats and approvals`
 
 ### 작업 8: 건물(여러 층)
 
@@ -426,7 +426,7 @@ impl Building {
 | 문 닫기 | 일하는 중이거나 나를 기다리는 직원이 있으면 `SomeoneIsWorking`. 아니면 모두 퇴근시키고 그 층의 세션만 끔. 파일은 지우지 않음 |
 | 앱을 끔 | 세션을 끄지 않음. 직원이 계속 일함 |
 
-- [ ] 가짜 `Sessions`로 실패하는 시험을 씀
+- [x] 가짜 `Sessions`로 실패하는 시험을 씀
 ```rust
 #[tokio::test] async fn floors_use_their_own_session_port_and_folder() // 두 층의 세션 이름, 훅 포트, 저장 폴더가 모두 다름
 #[tokio::test] async fn same_employee_id_on_two_floors()  // 두 층에 "ssuk" → 둘 다 됨. 한쪽의 결재 요청은 그 층의 waiting만 1로 만듦
@@ -437,8 +437,8 @@ impl Building {
 #[tokio::test] async fn close_door_refuses_while_working() // Err(SomeoneIsWorking), kill과 stop이 불리지 않음
 #[tokio::test] async fn close_and_reopen_keeps_chats()    // 닫으면 그 세션만 stop. 다시 열면 층 번호와 대화가 그대로
 ```
-- [ ] `cargo test -p dot-core building` 실패 확인 → 구현 → `8 passed` 확인
-- [ ] 커밋: `feat: keep each company on its own floor`
+- [x] `cargo test -p dot-core building` 실패 확인 → 구현 → `8 passed` 확인
+- [x] 커밋: `feat: keep each company on its own floor`
 
 ### 작업 9: 도구 화면
 
@@ -464,7 +464,7 @@ impl ToolScreen { pub fn new(a: Attached, cols: u16, rows: u16) -> Self; pub fn 
 - 글꼴은 `CascadiaMono.ttf`, 한글은 `malgun.ttf`. 없으면 egui 기본 글꼴
 - 그리는 방법은 기술 시험에서 확인함: 한 줄에서 색이 같은 글자를 모아 그리고, 두 칸 글자는 가운데에 맞춤
 
-- [ ] 실패하는 시험을 씀
+- [x] 실패하는 시험을 씀
 ```rust
 #[test] fn hangul_win32()        // text("값", win32) == "\x1b[0;0;44050;1;0;1_\x1b[0;0;44050;0;0;1_"
 #[test] fn enter_win32()         // key(Enter) == "\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_"
@@ -474,8 +474,8 @@ impl ToolScreen { pub fn new(a: Attached, cols: u16, rows: u16) -> Self; pub fn 
 #[test] fn paste_strips_end_mark() // 붙인 글 안의 "\x1b[201~"를 지우고 200~, 201~로 감쌈
 #[test] fn mode_switch_split_in_two() // "\x1b[?90" 다음 "01h" → win32 == true
 ```
-- [ ] `cargo test -p dot-app keys tool_screen` 실패 확인 → 구현 → `7 passed` 확인
-- [ ] 커밋: `feat: show the tool screen inside the app`
+- [x] `cargo test -p dot-app keys tool_screen` 실패 확인 → 구현 → `7 passed` 확인
+- [x] 커밋: `feat: show the tool screen inside the app`
 
 ### 작업 10: 채팅 화면
 
@@ -503,7 +503,7 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<(char, String)>      // ' ', '-',
 - 결재 칸이 새로 뜨고 0.5초 동안은 버튼이 눌리지 않음
 - 앱 로직은 tokio 스레드에서 돌고, 화면에는 `BuildingView`를 넘김. 바뀔 때만 다시 그림
 
-- [ ] 실패하는 시험을 씀. 화면 시험은 `egui_kittest`를 씀
+- [x] 실패하는 시험을 씀. 화면 시험은 `egui_kittest`를 씀
 ```rust
 #[test] fn diff_marks_changed_lines()      // "a\nb" → "a\nc": [(' ',"a"), ('-',"b"), ('+',"c")]
 #[test] fn enter_sends_and_shift_enter_does_not()
@@ -515,9 +515,9 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<(char, String)>      // ' ', '-',
 #[test] fn unsent_text_returns_to_draft()
 #[test] fn draft_stays_with_its_floor()    // 1층 쑥에게 쓰던 글이 2층 쑥의 입력 칸에 없음. 돌아오면 그대로 있음
 ```
-- [ ] `cargo test -p dot-app` 실패 확인 → 구현 → 작업 9까지 합쳐 `16 passed` 확인
-- [ ] 1280×800과 800×600에서 화면을 찍어 시안과 견줌. 글이 잘리거나 겹치지 않는지 봄
-- [ ] 커밋: `feat: chat with an employee`
+- [x] `cargo test -p dot-app` 실패 확인 → 구현 → 작업 9까지 합쳐 `16 passed` 확인
+- [x] 1280×800과 800×600에서 화면을 찍어 시안과 견줌. 글이 잘리거나 겹치지 않는지 봄
+- [x] 커밋: `feat: chat with an employee`
 
 ### 작업 11: 진짜로 해 보기
 
@@ -525,8 +525,8 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<(char, String)>      // ' ', '-',
 
 허락과 결재는 사람이 직접 누름. 에이전트가 대신 누르지 않음.
 
-- [ ] `cargo build --release` 뒤 앱을 켜고 연습용 폴더 두 개로 회사 둘을 들여 같은 이름의 직원을 한 명씩 출근시킴
-- [ ] 사람이 함께 확인함
+- [x] `cargo build --release` 뒤 앱을 켜고 연습용 폴더 두 개로 회사 둘을 들여 같은 이름의 직원을 한 명씩 출근시킴
+- [ ] 사람이 함께 확인함. 허용 버튼, 직접 만든 명령, `/compact`만 남음. 나머지는 시험 프로그램으로 확인함(2026-12-22)
 
 | 할 일 | 되어야 하는 것 |
 | --- | --- |
@@ -542,9 +542,9 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<(char, String)>      // ' ', '-',
 | 2층에서 결재 요청이 올 때 1층 보기 | 2층 버튼에 수만 붙고 내용은 보이지 않음 |
 | 1층 문 닫기 | 2층 직원은 계속 일함 |
 
-- [ ] 안 된 것은 `shared/issues/`에 하나씩 적고 고침
-- [ ] `employee-chat.md`의 확인 목록, `architecture.md`의 부품과 흐름을 채움. README에 실행 방법을 씀
-- [ ] 커밋: `docs: describe the chat build`
+- [x] 안 된 것은 `shared/issues/`에 하나씩 적고 고침
+- [x] `employee-chat.md`의 확인 목록, `architecture.md`의 부품과 흐름을 채움. README에 실행 방법을 씀
+- [x] 커밋: `docs: describe the chat build`
 
 ## 이 계획에 없는 것
 
