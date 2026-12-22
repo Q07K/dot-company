@@ -63,14 +63,55 @@ fn screens() -> Vec<(&'static str, H)> {
     all.extend(rooms());
     all.extend(tool_rooms());
     all.extend(super::staff_tests::staff_rooms());
+    all.extend(super::theme_tests::theme_rooms());
     all.extend(empty_views().into_iter().map(|(n, v)| (n, show(v))));
     all
 }
 
+/// 1층이 이 테마를 입음.
+fn dress(h: &mut H, theme: &str) {
+    if let Some(f) = h.state_mut().view.floors.first_mut() {
+        f.theme = theme.into();
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn every_theme_keeps_everything_in_place() {
+    let named = |h: &H| {
+        let mut all = spots(h);
+        // 테마 이름과 설명은 바뀌는 것이 맞음
+        all.retain(|(n, _)| !n.starts_with("Label ") && !n.starts_with("TextRun "));
+        all
+    };
+    for (name, mut h) in screens() {
+        let settings = h.state().shell.place == Place::Settings;
+        dress(&mut h, "");
+        let before = if settings { named(&h) } else { spots(&h) };
+        for t in themes() {
+            dress(&mut h, &t.id);
+            let now = if settings { named(&h) } else { spots(&h) };
+            assert_eq!(before, now, "{name}: {}", t.name);
+        }
+    }
+}
+
 #[test]
 fn nothing_moves_when_a_button_is_hovered_or_pressed() {
+    press_all(screens());
+}
+
+/// 글자가 밝은 테마로도 한 번 더 봄.
+#[test]
+fn nothing_moves_in_another_theme() {
+    let mut all = screens();
+    all.iter_mut().for_each(|(_, h)| dress(h, "space"));
+    press_all(all);
+}
+
+fn press_all(screens: Vec<(&'static str, H)>) {
     let away = pos2(2.0, 2.0);
-    for (name, mut h) in screens() {
+    for (name, mut h) in screens {
         h.set_size([1601.0, 901.0].into());
         h.event(Event::PointerMoved(away));
         h.run_steps(5);

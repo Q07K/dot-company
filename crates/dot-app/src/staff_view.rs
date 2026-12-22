@@ -2,20 +2,21 @@
 
 use crate::{
     chat_view,
-    office_view::{FACES, one_line, portrait},
+    office_view::{one_line, portrait},
     shell::rule,
-    theme::{self, CARD, EDGE, GREEN, INK, MUTED, NIGHT, PAPER, RED, SAND, STONE, small},
+    theme::{self, CARD, EDGE, GREEN, INK, MUTED, NIGHT, PAPER, RED, SAND, STONE, Tint, small},
     tools_view,
 };
 use dot_core::{
     building::ToolsView,
     company::{Desk, Order, Presence, View},
     employee::{EmployeeId, Job, Profile, Work},
+    themes::LOOKS,
     tools::ToolId,
 };
 use eframe::egui::{
-    Align, Color32, Frame, Label, Layout, Margin, Panel, Rect, Role, ScrollArea, Sense, TextEdit,
-    Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align, Frame, Label, Layout, Margin, Panel, Rect, Role, ScrollArea, Sense, TextEdit, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -24,17 +25,17 @@ const GAP: f32 = 14.0;
 const THREE: f32 = 1080.0;
 
 /// 채용한 차례로 권하는 이름. 얼굴의 차례와 같음.
-const NAMES: [&str; FACES] = [
+const NAMES: [&str; LOOKS] = [
     "민트", "팥", "메밀", "콩", "호두", "보리", "두부", "수수", "율무", "참깨", "쑥", "귀리",
 ];
 
 /// 새로 올 직원에게 권하는 것. 아무도 쓰지 않는 모습과 이름부터 권함.
 pub fn newcomer(view: &View) -> Profile {
     let desks = &view.desks;
-    let worn = |n: &usize| desks.iter().any(|d| d.employee.look() % FACES == *n);
-    let next = (desks.len()..desks.len() + FACES).map(|n| n % FACES);
+    let worn = |n: &usize| desks.iter().any(|d| d.employee.look() % LOOKS == *n);
+    let next = (desks.len()..desks.len() + LOOKS).map(|n| n % LOOKS);
     let look = next.clone().find(|n| !worn(n));
-    let look = look.unwrap_or(desks.len() % FACES);
+    let look = look.unwrap_or(desks.len() % LOOKS);
     let taken = |n: &&&str| desks.iter().any(|d| d.employee.name == **n);
     let mut names = NAMES.iter().skip(look).chain(&NAMES);
     let name = names.find(|n| !taken(n)).copied().unwrap_or_default();
@@ -203,7 +204,7 @@ fn in_meeting(view: &View, d: &Desk) -> bool {
 }
 
 /// 명부와 정보 칸에 보일 상태.
-fn state(view: &View, d: &Desk) -> (&'static str, Color32) {
+fn state(view: &View, d: &Desk) -> (&'static str, Tint) {
     let calm = matches!(d.presence, Presence::Idle | Presence::Working { .. });
     if calm && in_meeting(view, d) {
         return ("회의 중", STONE);
@@ -521,7 +522,7 @@ fn fields(ui: &mut Ui, view: &View, tools: &ToolsView, p: &mut Profile) {
         ui.vertical(|ui| {
             portrait(ui, p.look, 5.0);
             if theme::button(ui, "모습 바꾸기", CARD).clicked() {
-                p.look = (p.look + 1) % FACES;
+                p.look = (p.look + 1) % LOOKS;
             }
         });
         ui.add_space(6.0);
@@ -636,7 +637,7 @@ fn say(ui: &mut Ui, text: &str) {
     ui.add(Label::new(small(text).color(MUTED)).wrap());
 }
 
-fn go(ui: &mut Ui, text: &str, fill: Color32, ready: bool) -> bool {
+fn go(ui: &mut Ui, text: &str, fill: Tint, ready: bool) -> bool {
     ui.add_enabled_ui(ready, |ui| theme::button(ui, text, fill).clicked())
         .inner
 }
@@ -768,7 +769,7 @@ fn who(users: &[&Desk]) -> String {
 }
 
 /// 보이는 글과 다른 이름을 붙인 버튼. 한 화면에 같은 글의 버튼이 둘일 때 씀.
-fn named(ui: &mut Ui, text: &str, name: &str, fill: Color32) -> bool {
+fn named(ui: &mut Ui, text: &str, name: &str, fill: Tint) -> bool {
     let r = theme::button(ui, text, fill);
     r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
     r.clicked()

@@ -159,7 +159,9 @@ impl Lines {
         let mut y = 0.0;
         for (mark, text) in &rows {
             let text = format!("{mark} {text}");
-            let row = ui.painter().layout(text, font.clone(), INK, width - 16.0);
+            let row = ui
+                .painter()
+                .layout(text, font.clone(), INK.into(), width - 16.0);
             y += row.size().y + 2.0;
             tops.push(y);
         }

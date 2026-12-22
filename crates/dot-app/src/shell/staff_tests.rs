@@ -498,3 +498,20 @@ fn untouched_application_follows_the_roster() {
     };
     assert_ne!(profile.look, 7);
 }
+
+/// 결재함에 온 직원의 얼굴은 명부의 차례가 아니라 그 직원의 모습임.
+#[test]
+fn face_in_the_inbox_is_the_look_of_the_employee() {
+    use crate::inbox_view::{About, papers};
+    let mut view = company().here.unwrap().1;
+    for d in &mut view.desks {
+        d.employee.look = Some(d.employee.look() + 3);
+    }
+    let all = papers(&view);
+    assert!(!all.is_empty());
+    for p in all {
+        if let About::Staff(look, d, _) = p.about {
+            assert_eq!(look, d.employee.look());
+        }
+    }
+}

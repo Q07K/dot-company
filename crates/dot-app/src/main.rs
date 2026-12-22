@@ -10,6 +10,7 @@ mod room_view;
 mod shell;
 mod staff_view;
 mod theme;
+mod themes_view;
 mod tool_screen;
 mod tools_view;
 mod worker;

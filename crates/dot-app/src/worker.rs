@@ -1,6 +1,6 @@
 //! 건물을 화면과 다른 스레드에서 돌림. 화면은 마지막 모습만 받아 그림.
 
-use crate::shell::Screen;
+use crate::{shell::Screen, themes_view};
 use dot_core::{
     building::{Building, BuildingOrder, BuildingView, HerdrSessions},
     herdr::{Attached, HerdrError},
@@ -119,7 +119,7 @@ async fn work(
     let dir = dir.ok_or("파일을 둘 폴더를 찾지 못했어요")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let _lock = only_one(&dir)?;
-    let opened = Building::open(dir, HerdrSessions, ThisPc).await;
+    let opened = Building::open(dir, HerdrSessions, ThisPc, themes_view::decode).await;
     let mut building = opened.map_err(|e| e.to_string())?;
     loop {
         board.show(building.view());
